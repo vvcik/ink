@@ -7,6 +7,7 @@ struct BookshelfView: View {
     @State private var showingImporter = false
     @State private var readerTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
+    @State private var isImporting = false
 
     var body: some View {
         NavigationStack {
@@ -48,13 +49,6 @@ struct BookshelfView: View {
                     }
                 }
             }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: [.plainText, .text],
-                allowsMultipleSelection: true
-            ) { result in
-                handleImport(result)
-            }
             .fullScreenCover(item: $readerTarget) { target in
                 ReaderView(bookID: target.bookID, startChapterIndex: target.chapterIndex)
             }
@@ -63,6 +57,37 @@ struct BookshelfView: View {
             } message: {
                 Text(alertMessage ?? "")
             }
+            .overlay {
+                if isImporting {
+                    importingOverlay
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.plainText, .text, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            handleImport(result)
+        }
+        .onOpenURL { url in
+            // 在「文件」等 App 里「用 ink 打开」TXT 时走这里
+            importURLs([url])
+        }
+    }
+
+    private var importingOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.25)
+                .ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在导入…")
+                    .font(.subheadline)
+            }
+            .padding(24)
+            .background(.regularMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
         }
     }
 
@@ -226,22 +251,47 @@ struct BookshelfView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard !urls.isEmpty else { return }
+            importURLs(urls)
+        case .failure(let error):
+            // 用户取消选择时系统也会回调 failure，不用弹提示
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
+                return
+            }
+            alertMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func importURLs(_ urls: [URL]) {
+        guard !urls.isEmpty, !isImporting else { return }
+        isImporting = true
+        Task { @MainActor in
+            // 解码 + 切章在后台做，避免大文件卡住界面
+            let results = await Task.detached(priority: .userInitiated) {
+                urls.map { url -> ImportOutcome in
+                    do {
+                        return ImportOutcome(book: try TextImporter.importTXT(url: url), errorMessage: nil)
+                    } catch {
+                        return ImportOutcome(book: nil, errorMessage: error.localizedDescription)
+                    }
+                }
+            }.value
+
             var importedTitles: [String] = []
             var failures: [String] = []
-            for url in urls {
-                do {
-                    let imported = try TextImporter.importTXT(url: url)
-                    guard !imported.chapters.isEmpty else {
-                        failures.append("《\(imported.title)》内容为空")
-                        continue
+            for (url, outcome) in zip(urls, results) {
+                if let imported = outcome.book {
+                    if imported.chapters.isEmpty {
+                        failures.append("《\(imported.title)》没有可读内容")
+                    } else {
+                        store.addBook(title: imported.title, chapters: imported.chapters)
+                        importedTitles.append("《\(imported.title)》\(imported.chapters.count) 章")
                     }
-                    store.addBook(title: imported.title, chapters: imported.chapters)
-                    importedTitles.append("《\(imported.title)》\(imported.chapters.count) 章")
-                } catch {
-                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                } else {
+                    failures.append("\(url.lastPathComponent)：\(outcome.errorMessage ?? "读取失败")")
                 }
             }
+            isImporting = false
             var message = ""
             if !importedTitles.isEmpty {
                 message += "已导入 " + importedTitles.joined(separator: "、")
@@ -251,8 +301,12 @@ struct BookshelfView: View {
                 message += "未导入：" + failures.joined(separator: "；")
             }
             alertMessage = message.isEmpty ? nil : message
-        case .failure(let error):
-            alertMessage = "导入失败：\(error.localizedDescription)"
         }
     }
+}
+
+/// 后台导入的单个文件结果（Sendable，可跨任务传递）
+private struct ImportOutcome: Sendable {
+    var book: TextImporter.ImportedBook?
+    var errorMessage: String?
 }

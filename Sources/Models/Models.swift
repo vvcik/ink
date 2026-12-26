@@ -66,16 +66,15 @@ enum ReaderTheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
-enum ReaderFontFamily: String, Codable, CaseIterable, Sendable {
-    case system
-    case songti    // 宋体
-    case heiti     // 黑体
+/// 阅读翻页方式
+enum ReaderPageMode: String, Codable, CaseIterable, Sendable {
+    case page     // 左右翻页
+    case scroll   // 上下滚动
 
     var displayName: String {
         switch self {
-        case .system: return "系统"
-        case .songti: return "宋体"
-        case .heiti: return "黑体"
+        case .page: return "翻页"
+        case .scroll: return "滚动"
         }
     }
 }
@@ -84,5 +83,33 @@ struct ReaderSettings: Codable, Sendable {
     var theme: ReaderTheme = .xuanzhi
     var fontSize: Double = 19
     var lineSpacing: Double = 8
-    var fontFamily: ReaderFontFamily = .system
+    /// 翻页 / 滚动，默认翻页
+    var pageMode: ReaderPageMode = .page
+    /// 阅读时屏幕常亮。默认开：看书时长时间不触屏，
+    /// 系统自动锁屏会打断阅读；可在设置里关闭省电。
+    var keepScreenOn: Bool = true
+    /// 是否使用相册自定义背景图片（图片存 Documents/background-image.data）
+    var useCustomBackground: Bool = false
+    /// 自定义背景图片不透明度（叠在预设底色之上，越低文字越清晰）
+    var backgroundImageOpacity: Double = 0.4
+
+    init() {}
+
+    // 自定义解码：老版本 settings.json 里的 fontFamily 字段直接忽略，
+    // 新增字段缺失时用默认值，避免设置丢失或解码失败。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try container.decodeIfPresent(ReaderTheme.self, forKey: .theme) ?? .xuanzhi
+        fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 19
+        lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 8
+        pageMode = try container.decodeIfPresent(ReaderPageMode.self, forKey: .pageMode) ?? .page
+        keepScreenOn = try container.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? true
+        useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
+        backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case theme, fontSize, lineSpacing, pageMode
+        case keepScreenOn, useCustomBackground, backgroundImageOpacity
+    }
 }

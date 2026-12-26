@@ -14,11 +14,34 @@ final class LibraryStore: ObservableObject {
     }
     /// 已加载到内存的目录缓存：bookID -> 章节列表
     @Published private(set) var chaptersByBook: [UUID: [Chapter]] = [:]
+    /// 自定义阅读背景图片数据（存 Documents/background-image.data）
+    @Published private(set) var backgroundImageData: Data? = nil
+
+    private static let backgroundImagePath = "background-image.data"
 
     init() {
         books = FileStore.load([Book].self, from: "books.json") ?? []
         bookmarks = FileStore.load([Bookmark].self, from: "bookmarks.json") ?? []
         settings = FileStore.load(ReaderSettings.self, from: "settings.json") ?? ReaderSettings()
+        backgroundImageData = FileStore.loadData(from: Self.backgroundImagePath)
+        // 设置说要用自定义背景但图片文件已不存在时，自动回落到预设背景
+        if settings.useCustomBackground && backgroundImageData == nil {
+            settings.useCustomBackground = false
+        }
+    }
+
+    // MARK: - 自定义背景
+
+    func setCustomBackground(data: Data) {
+        FileStore.saveData(data, to: Self.backgroundImagePath)
+        backgroundImageData = data
+        settings.useCustomBackground = true
+    }
+
+    func removeCustomBackground() {
+        FileStore.deleteFile(at: Self.backgroundImagePath)
+        backgroundImageData = nil
+        settings.useCustomBackground = false
     }
 
     // MARK: - 书架

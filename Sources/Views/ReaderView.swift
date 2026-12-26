@@ -1,18 +1,31 @@
 import SwiftUI
+import UIKit
 
+/// 全屏沉浸阅读器：
+/// - 默认隐藏状态栏与工具栏，点屏幕中央切换显示/隐藏
+/// - 翻页模式：左右滑动或点屏幕左右三分之一翻页，跨章自动衔接
+/// - 滚动模式：上下滚动阅读
+/// - 可选阅读时屏幕常亮
 struct ReaderView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     var bookID: UUID
 
     @State private var chapterIndex: Int
-    @State private var content: String = ""
-    @State private var isLoading = false
-    @State private var errorMessage: String? = nil
-    @State private var reloadToken = 0
+    @State private var pageIndex: Int = 0
+    @State private var pages: [ReaderPage] = []
+    @State private var contentSize: CGSize = .zero
+    @State private var showBars = false
     @State private var showingTOC = false
     @State private var showingSettings = false
     @State private var showingBookmarks = false
+    /// 切章后落到第一页还是最后一页（上一页跨章时落到上一章最后一页）
+    @State private var pendingPageTarget: PageTarget = .first
+
+    private enum PageTarget {
+        case first
+        case last
+    }
 
     init(bookID: UUID, startChapterIndex: Int) {
         self.bookID = bookID
@@ -25,23 +38,64 @@ struct ReaderView: View {
         chapters.indices.contains(chapterIndex) ? chapters[chapterIndex] : nil
     }
     private var palette: ReaderPalette { store.settings.theme.palette }
+    private var isPageMode: Bool { store.settings.pageMode == .page }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            contentArea
-            bottomBar
-        }
-        .background(palette.background.ignoresSafeArea())
-        .onAppear {
-            _ = store.chapters(for: bookID)
-            if !chapters.isEmpty {
-                chapterIndex = min(max(chapterIndex, 0), chapters.count - 1)
+        GeometryReader { geo in
+            ZStack {
+                ReaderBackgroundView()
+                    .ignoresSafeArea()
+
+                if chapters.isEmpty {
+                    emptyState
+                } else if isPageMode {
+                    pageContent(geo: geo)
+                } else {
+                    scrollContent(geo: geo)
+                }
+
+                if !showBars && !chapters.isEmpty {
+                    footerBar(geo: geo)
+                }
+
+                if showBars {
+                    VStack(spacing: 0) {
+                        headerBar(geo: geo)
+                        Spacer()
+                        bottomBar(geo: geo)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .onAppear {
+                _ = store.chapters(for: bookID)
+                if !chapters.isEmpty {
+                    chapterIndex = min(max(chapterIndex, 0), chapters.count - 1)
+                    store.updateProgress(bookID: bookID, chapterIndex: chapterIndex)
+                }
+                applyKeepScreenOn()
+                updateContentSize(geo: geo)
+            }
+            .onChange(of: geo.size) { _, _ in
+                updateContentSize(geo: geo)
             }
         }
-        .task(id: "\(chapterIndex)-\(reloadToken)") {
-            await loadChapter()
+        .ignoresSafeArea()
+        .statusBarHidden(!showBars)
+        .animation(.easeInOut(duration: 0.2), value: showBars)
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
         }
+        .onChange(of: chapterIndex) { _, newIndex in
+            store.updateProgress(bookID: bookID, chapterIndex: newIndex)
+            repaginate(target: pendingPageTarget)
+            pendingPageTarget = .first
+        }
+        .onChange(of: store.settings.fontSize) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.lineSpacing) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.theme) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.pageMode) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.keepScreenOn) { _, _ in applyKeepScreenOn() }
         .sheet(isPresented: $showingTOC) { tocSheet }
         .sheet(isPresented: $showingBookmarks) { bookmarksSheet }
         .sheet(isPresented: $showingSettings) {
@@ -58,14 +112,15 @@ struct ReaderView: View {
         }
     }
 
-    // MARK: - 顶栏 / 底栏
+    // MARK: - 全屏工具栏
 
-    private var headerBar: some View {
+    private func headerBar(geo: GeometryProxy) -> some View {
         HStack(spacing: 12) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.down")
+                    .frame(width: 36, height: 36)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(book?.title ?? "")
@@ -78,20 +133,25 @@ struct ReaderView: View {
             }
             Spacer()
             if !chapters.isEmpty {
-                Text("\(chapterIndex + 1)/\(chapters.count)")
+                Text("第 \(chapterIndex + 1)/\(chapters.count) 章")
                     .font(.caption)
                     .foregroundColor(palette.secondary)
             }
         }
         .foregroundColor(palette.foreground)
-        .padding(.horizontal)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.top, max(geo.safeAreaInsets.top, 12) + 6)
+        .padding(.bottom, 10)
+        .background(palette.background.opacity(0.96))
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.4)
+        }
     }
 
-    private var bottomBar: some View {
+    private func bottomBar(geo: GeometryProxy) -> some View {
         HStack {
             barButton(title: "上一章", icon: "chevron.left", disabled: chapterIndex <= 0) {
-                chapterIndex -= 1
+                jumpToChapter(chapterIndex - 1)
             }
             Spacer()
             barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
@@ -115,12 +175,13 @@ struct ReaderView: View {
                 icon: "chevron.right",
                 disabled: chapterIndex >= chapters.count - 1
             ) {
-                chapterIndex += 1
+                jumpToChapter(chapterIndex + 1)
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(palette.background)
+        .padding(.top, 10)
+        .padding(.bottom, max(geo.safeAreaInsets.bottom, 10) + 6)
+        .background(palette.background.opacity(0.96))
         .overlay(alignment: .top) {
             Divider().opacity(0.4)
         }
@@ -137,80 +198,232 @@ struct ReaderView: View {
                 Image(systemName: icon)
                 Text(title).font(.caption2)
             }
+            .frame(minWidth: 44, minHeight: 44)
         }
         .foregroundColor(palette.foreground)
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1)
     }
 
-    // MARK: - 正文区
+    /// 工具栏隐藏时底部的小字进度条
+    private func footerBar(geo: GeometryProxy) -> some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 12) {
+                Text(currentChapter?.title ?? "")
+                    .lineLimit(1)
+                Spacer()
+                Text(footerProgressText)
+                    .fixedSize()
+            }
+            .font(.caption2)
+            .foregroundColor(palette.secondary)
+            .padding(.horizontal, 20)
+            .padding(.bottom, max(geo.safeAreaInsets.bottom, 10))
+        }
+        .allowsHitTesting(false)
+    }
 
-    @ViewBuilder
-    private var contentArea: some View {
-        if isLoading {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("正在加载正文…")
-                    .font(.subheadline)
-                    .foregroundColor(palette.secondary)
+    private var footerProgressText: String {
+        guard !chapters.isEmpty else { return "" }
+        if isPageMode && !pages.isEmpty {
+            return "\(pageIndex + 1)/\(pages.count) 页 · 第 \(chapterIndex + 1)/\(chapters.count) 章"
+        }
+        let percent = Int((Double(chapterIndex + 1) / Double(chapters.count) * 100).rounded())
+        return "第 \(chapterIndex + 1)/\(chapters.count) 章 · \(percent)%"
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "book.closed")
+                .font(.largeTitle)
+                .foregroundColor(palette.secondary)
+            Text(book == nil ? "书籍不存在" : "这本书没有章节内容")
+                .font(.subheadline)
+                .foregroundColor(palette.secondary)
+            Button("返回") { dismiss() }
+                .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 翻页模式
+
+    private func pageContent(geo: GeometryProxy) -> some View {
+        ZStack {
+            if pages.indices.contains(pageIndex) {
+                ReaderPageTextView(text: pages[pageIndex].text)
+                    .frame(width: contentSize.width, height: contentSize.height, alignment: .topLeading)
+                    .id("\(chapterIndex)-\(pageIndex)")
+                    .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let errorMessage {
-            VStack(spacing: 14) {
-                Image(systemName: "book.closed")
-                    .font(.largeTitle)
-                    .foregroundColor(palette.secondary)
-                Text(errorMessage)
-                    .font(.subheadline)
-                    .foregroundColor(palette.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                Button("重试") { reloadToken += 1 }
-                    .buttonStyle(.bordered)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(currentChapter?.title ?? "")
-                        .font(.title3.bold())
-                        .foregroundColor(palette.foreground)
-                    Text(displayText)
-                        .font(store.settings.fontFamily.font(size: store.settings.fontSize))
-                        .lineSpacing(store.settings.lineSpacing)
-                        .foregroundColor(palette.foreground)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, topTextInset(geo: geo))
+        .contentShape(Rectangle())
+        .gesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    handleTap(x: value.location.x, width: geo.size.width)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-            }
-            .id(chapterIndex)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 70)
-                    .onEnded { value in
-                        let horizontal = value.translation.width
-                        let vertical = value.translation.height
-                        guard abs(horizontal) > abs(vertical) * 1.5 else { return }
-                        if horizontal < 0, chapterIndex < chapters.count - 1 {
-                            chapterIndex += 1
-                        } else if horizontal > 0, chapterIndex > 0 {
-                            chapterIndex -= 1
-                        }
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 50)
+                .onEnded { value in
+                    let horizontal = value.translation.width
+                    let vertical = value.translation.height
+                    guard abs(horizontal) > abs(vertical) * 1.5 else { return }
+                    if horizontal < 0 {
+                        nextPage()
+                    } else {
+                        previousPage()
                     }
-            )
+                }
+        )
+        .animation(.easeInOut(duration: 0.18), value: pageIndex)
+        .animation(.easeInOut(duration: 0.18), value: chapterIndex)
+    }
+
+    private func handleTap(x: CGFloat, width: CGFloat) {
+        if showBars {
+            // 工具栏显示时，点正文区域先收起工具栏，避免误翻页
+            showBars = false
+            return
+        }
+        if x < width / 3 {
+            previousPage()
+        } else if x > width * 2 / 3 {
+            nextPage()
+        } else {
+            showBars = true
         }
     }
 
-    /// 段首加两个全角空格缩进
-    private var displayText: String {
-        content
-            .components(separatedBy: "\n")
-            .map { line in
-                let trimmed = line.trimmed
-                return trimmed.isEmpty ? "" : "　　" + trimmed
+    private func nextPage() {
+        if pageIndex < pages.count - 1 {
+            pageIndex += 1
+        } else if chapterIndex < chapters.count - 1 {
+            pendingPageTarget = .first
+            chapterIndex += 1
+        }
+    }
+
+    private func previousPage() {
+        if pageIndex > 0 {
+            pageIndex -= 1
+        } else if chapterIndex > 0 {
+            pendingPageTarget = .last
+            chapterIndex -= 1
+        }
+    }
+
+    // MARK: - 滚动模式
+
+    private func scrollContent(geo: GeometryProxy) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(currentChapter?.title ?? "")
+                    .font(.system(size: store.settings.fontSize + 4, weight: .bold))
+                    .foregroundColor(palette.foreground)
+                Text(ReaderPaginator.indentedText(currentChapter?.content ?? ""))
+                    .font(.system(size: store.settings.fontSize))
+                    .lineSpacing(store.settings.lineSpacing)
+                    .foregroundColor(palette.foreground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .joined(separator: "\n")
+            .padding(.horizontal, 20)
+            .padding(.top, topTextInset(geo: geo) + 8)
+            .padding(.bottom, bottomTextInset(geo: geo) + 24)
+        }
+        .id(chapterIndex)
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    // 滚动模式只用中间区域切换工具栏
+                    let width = geo.size.width
+                    if value.location.x >= width / 3 && value.location.x <= width * 2 / 3 {
+                        showBars.toggle()
+                    } else if showBars {
+                        showBars = false
+                    }
+                }
+        )
+    }
+
+    // MARK: - 分页与尺寸
+
+    private func topTextInset(geo: GeometryProxy) -> CGFloat {
+        max(geo.safeAreaInsets.top, 16) + 8
+    }
+
+    private func bottomTextInset(geo: GeometryProxy) -> CGFloat {
+        max(geo.safeAreaInsets.bottom, 10) + 30
+    }
+
+    private func updateContentSize(geo: GeometryProxy) {
+        let width = geo.size.width - 40
+        let height = geo.size.height - topTextInset(geo: geo) - bottomTextInset(geo: geo)
+        let newSize = CGSize(width: max(width, 0), height: max(height, 0))
+        guard abs(newSize.width - contentSize.width) > 1
+            || abs(newSize.height - contentSize.height) > 1 else { return }
+        contentSize = newSize
+        repaginatePreservingPosition()
+    }
+
+    private func repaginatePreservingPosition() {
+        let offset = pages.indices.contains(pageIndex) ? pages[pageIndex].startOffset : 0
+        repaginate(preservingOffset: offset)
+    }
+
+    private func repaginate(target: PageTarget) {
+        guard let chapter = currentChapter, contentSize.width > 40, contentSize.height > 40 else {
+            pages = []
+            pageIndex = 0
+            return
+        }
+        pages = ReaderPaginator.paginate(
+            chapterTitle: chapter.title,
+            content: chapter.content,
+            fontSize: store.settings.fontSize,
+            lineSpacing: store.settings.lineSpacing,
+            foreground: UIColor(palette.foreground),
+            size: contentSize
+        )
+        pageIndex = target == .last ? max(0, pages.count - 1) : 0
+    }
+
+    private func repaginate(preservingOffset offset: Int) {
+        guard let chapter = currentChapter, contentSize.width > 40, contentSize.height > 40 else {
+            pages = []
+            pageIndex = 0
+            return
+        }
+        let newPages = ReaderPaginator.paginate(
+            chapterTitle: chapter.title,
+            content: chapter.content,
+            fontSize: store.settings.fontSize,
+            lineSpacing: store.settings.lineSpacing,
+            foreground: UIColor(palette.foreground),
+            size: contentSize
+        )
+        pages = newPages
+        pageIndex = newPages.lastIndex(where: { $0.startOffset <= offset }) ?? 0
+    }
+
+    private func jumpToChapter(_ index: Int) {
+        guard chapters.indices.contains(index) else { return }
+        if index == chapterIndex {
+            pageIndex = 0
+            return
+        }
+        pendingPageTarget = .first
+        chapterIndex = index
+    }
+
+    // MARK: - 屏幕常亮
+
+    private func applyKeepScreenOn() {
+        UIApplication.shared.isIdleTimerDisabled = store.settings.keepScreenOn
     }
 
     // MARK: - 目录 / 书签弹层
@@ -220,7 +433,7 @@ struct ReaderView: View {
             ScrollViewReader { proxy in
                 List(chapters) { chapter in
                     Button {
-                        chapterIndex = chapter.index
+                        jumpToChapter(chapter.index)
                         showingTOC = false
                     } label: {
                         HStack {
@@ -259,13 +472,13 @@ struct ReaderView: View {
                     ContentUnavailableView(
                         "暂无书签",
                         systemImage: "bookmark",
-                        description: Text("阅读时点底部「书签」即可添加。")
+                        description: Text("点屏幕中央调出工具栏，再点「书签」即可添加。")
                     )
                 } else {
                     List {
                         ForEach(bookmarks) { bookmark in
                             Button {
-                                chapterIndex = bookmark.chapterIndex
+                                jumpToChapter(bookmark.chapterIndex)
                                 showingBookmarks = false
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -301,7 +514,7 @@ struct ReaderView: View {
         }
     }
 
-    // MARK: - 逻辑
+    // MARK: - 书签逻辑
 
     private var isCurrentBookmarked: Bool {
         store.isBookmarked(bookID: bookID, chapterIndex: chapterIndex)
@@ -309,25 +522,12 @@ struct ReaderView: View {
 
     private func toggleBookmark() {
         guard let book, let chapter = currentChapter else { return }
-        store.toggleBookmark(book: book, chapter: chapter, excerpt: content)
-    }
-
-    private func loadChapter() async {
-        guard book != nil else {
-            errorMessage = "书籍不存在"
-            isLoading = false
-            return
+        let excerpt: String
+        if isPageMode, pages.indices.contains(pageIndex) {
+            excerpt = pages[pageIndex].text.string
+        } else {
+            excerpt = chapter.content
         }
-        let loadedChapters = store.chapters(for: bookID)
-        guard loadedChapters.indices.contains(chapterIndex) else {
-            errorMessage = "章节不存在"
-            isLoading = false
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        content = store.chapterContent(chapter: loadedChapters[chapterIndex])
-        store.updateProgress(bookID: bookID, chapterIndex: chapterIndex)
-        isLoading = false
+        store.toggleBookmark(book: book, chapter: chapter, excerpt: excerpt)
     }
 }

@@ -17,6 +17,11 @@ enum TextDecoding {
 
     /// 先试 UTF-8，失败再试 GB_18030。
     static func decode(data: Data) -> String {
+        // 带 BOM 的 UTF-16 先处理
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+           let text = String(data: data, encoding: .utf16) {
+            return text
+        }
         if let text = String(data: data, encoding: .utf8) { return text }
         if let text = String(data: data, encoding: gb18030) { return text }
         return String(decoding: data, as: UTF8.self)
@@ -26,20 +31,74 @@ enum TextDecoding {
 /// 本地 TXT 导入：UTF-8 / GBK 解码 + 按章节标题自动切章。
 enum TextImporter {
 
-    struct ImportedBook {
+    struct ImportedBook: Sendable {
         var title: String
         var chapters: [Chapter]
     }
 
+    enum ImportError: LocalizedError {
+        case emptyFile
+        case notTextFile
+
+        var errorDescription: String? {
+            switch self {
+            case .emptyFile:
+                return "文件是空的"
+            case .notTextFile:
+                return "不是文本文件（只支持 TXT 小说）"
+            }
+        }
+    }
+
     static func importTXT(url: URL) throws -> ImportedBook {
+        // fileImporter / 「用 ink 打开」给的都是安全作用域 URL，
+        // 必须先 startAccessing 才能读，读完再 stop。
         let accessing = url.startAccessingSecurityScopedResource()
         defer {
             if accessing { url.stopAccessingSecurityScopedResource() }
         }
-        let data = try Data(contentsOf: url)
+        let data = try readDataCoordinated(url: url)
+        guard !data.isEmpty else { throw ImportError.emptyFile }
+        guard looksLikeText(data) else { throw ImportError.notTextFile }
         let text = TextDecoding.decode(data: data)
         let title = url.deletingPathExtension().lastPathComponent
         return ImportedBook(title: title, chapters: splitChapters(text: text))
+    }
+
+    /// 用 NSFileCoordinator 读取：文件在 iCloud 还没下载时，
+    /// 协调读取会先把它下载下来，直接 Data(contentsOf:) 会失败。
+    private static func readDataCoordinated(url: URL) throws -> Data {
+        var readData: Data?
+        var readError: Error?
+        var coordinatorError: NSError?
+        NSFileCoordinator().coordinate(
+            readingItemAt: url,
+            options: [],
+            error: &coordinatorError
+        ) { coordinatedURL in
+            do {
+                readData = try Data(contentsOf: coordinatedURL)
+            } catch {
+                readError = error
+            }
+        }
+        if let readData { return readData }
+        if let readError { throw readError }
+        if let coordinatorError { throw coordinatorError }
+        throw ImportError.emptyFile
+    }
+
+    /// 粗略判断是不是文本：抽样前 8KB，NUL 字节占比过高视为二进制文件。
+    /// （放宽 fileImporter 类型后，用户可能误选图片/压缩包等文件。）
+    private static func looksLikeText(_ data: Data) -> Bool {
+        let sample = data.prefix(8192)
+        guard !sample.isEmpty else { return false }
+        // UTF-16 文本每个 ASCII 字符都带一个 NUL，先按 BOM 放行
+        if sample.starts(with: [0xFF, 0xFE]) || sample.starts(with: [0xFE, 0xFF]) {
+            return true
+        }
+        let nulCount = sample.filter { $0 == 0 }.count
+        return Double(nulCount) / Double(sample.count) < 0.02
     }
 
     static func splitChapters(text: String) -> [Chapter] {

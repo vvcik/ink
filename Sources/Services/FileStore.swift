@@ -48,6 +48,22 @@ enum FileStore {
         save(chapters, to: "chapters/\(bookID.uuidString).json")
     }
 
+    // MARK: 原始数据（自定义背景图片）
+
+    static func loadData(from relativePath: String) -> Data? {
+        try? Data(contentsOf: url(for: relativePath))
+    }
+
+    static func saveData(_ data: Data, to relativePath: String) {
+        let fileURL = url(for: relativePath)
+        ensureParentDirectory(of: fileURL)
+        try? data.write(to: fileURL, options: [.atomic])
+    }
+
+    static func deleteFile(at relativePath: String) {
+        try? FileManager.default.removeItem(at: url(for: relativePath))
+    }
+
     static func deleteBookFiles(bookID: UUID) {
         try? FileManager.default.removeItem(
             at: url(for: "chapters/\(bookID.uuidString).json")

@@ -3,6 +3,9 @@ options:
   bundleIdPrefix: com.ink
   deploymentTarget:
     iOS: "17.0"
+  # 图标 PNG 以 base64 文本入库（推送方式传不了二进制），
+  # 生成工程后自动解码到 AppIcon 资产目录（两个版本共用）
+  postGenCommand: "base64 -D -i Resources/icon-1024.png.b64 -o Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png || base64 -d Resources/icon-1024.png.b64 > Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 targets:
   # SwiftUI 版：iOS 17+，给新设备用（产物 ink-ios17-unsigned.ipa）
   XiangSeReader:
@@ -20,14 +23,17 @@ targets:
       - Sources/Views/BookshelfView.swift
       - Sources/Views/BookDetailView.swift
       - Sources/Views/ReaderView.swift
+      - Sources/Views/ReaderPaginator.swift
       - Sources/Views/SettingsView.swift
       - Sources/Views/Components.swift
-      - Resources
+      - path: Resources
+        excludes:
+          - icon-1024.png.b64
     info:
       path: Info.plist
       properties:
         CFBundleDevelopmentRegion: "$(DEVELOPMENT_LANGUAGE)"
-        CFBundleDisplayName: "ink"
+        CFBundleDisplayName: "⠀"
         CFBundleExecutable: "$(EXECUTABLE_NAME)"
         CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
         CFBundleInfoDictionaryVersion: "6.0"
@@ -47,6 +53,14 @@ targets:
         # 通过「文件」App 共享 Documents，方便导入 TXT 与导出数据
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # 声明可打开 TXT：在「文件」等 App 里可选择用 ink 打开导入
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: "Text Document"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.plain-text
+              - public.text
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ink.novelreader
@@ -75,12 +89,14 @@ targets:
       - Legacy/Sources/ReaderViewController.swift
       - Legacy/Sources/SettingsViewController.swift
       - Legacy/Resources/LaunchScreen.storyboard
-      - Resources
+      - path: Resources
+        excludes:
+          - icon-1024.png.b64
     info:
       path: Legacy/Info.plist
       properties:
         CFBundleDevelopmentRegion: "$(DEVELOPMENT_LANGUAGE)"
-        CFBundleDisplayName: "ink"
+        CFBundleDisplayName: "⠀"
         CFBundleExecutable: "$(EXECUTABLE_NAME)"
         CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
         CFBundleInfoDictionaryVersion: "6.0"

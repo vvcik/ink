@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 
 // MARK: - 阅读主题配色
 
@@ -39,16 +41,27 @@ extension ReaderTheme {
     }
 }
 
-extension ReaderFontFamily {
-    func font(size: Double) -> Font {
-        switch self {
-        case .system:
-            return .system(size: size)
-        case .songti:
-            return .custom("STSongti-SC-Regular", size: size)
-        case .heiti:
-            return .custom("PingFangSC-Regular", size: size)
+// MARK: - 阅读背景（预设底色 + 可选自定义图片）
+
+/// 阅读页与设置预览共用的背景：先铺预设底色，
+/// 开了自定义背景时再把相册图片按设定不透明度叠上去，保证文字可读。
+struct ReaderBackgroundView: View {
+    @EnvironmentObject private var store: LibraryStore
+
+    var body: some View {
+        ZStack {
+            store.settings.theme.palette.background
+            if store.settings.useCustomBackground,
+               let data = store.backgroundImageData,
+               let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity(store.settings.backgroundImageOpacity)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }
 
@@ -99,6 +112,8 @@ struct BookCoverView: View {
 
 struct ReaderSettingsForm: View {
     @EnvironmentObject private var store: LibraryStore
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var photoError: String? = nil
 
     var body: some View {
         Form {
@@ -111,10 +126,41 @@ struct ReaderSettingsForm: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
-            Section("字体") {
-                Picker("字体", selection: fontFamilyBinding) {
-                    ForEach(ReaderFontFamily.allCases, id: \.self) { family in
-                        Text(family.displayName).tag(family)
+            Section {
+                if store.backgroundImageData != nil {
+                    Toggle("使用自定义背景图片", isOn: useCustomBackgroundBinding)
+                }
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label(
+                        store.backgroundImageData == nil ? "从相册选择背景图片" : "更换背景图片",
+                        systemImage: "photo"
+                    )
+                }
+                if store.settings.useCustomBackground && store.backgroundImageData != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("图片不透明度 \(Int(store.settings.backgroundImageOpacity * 100))%")
+                        Slider(value: backgroundOpacityBinding, in: 0.1...1.0, step: 0.05)
+                        Text("调低更护眼、文字更清晰；调高图片更明显。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if store.backgroundImageData != nil {
+                    Button(role: .destructive) {
+                        store.removeCustomBackground()
+                    } label: {
+                        Label("移除自定义背景", systemImage: "trash")
+                    }
+                }
+            } header: {
+                Text("自定义背景")
+            } footer: {
+                Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
+            }
+            Section("翻页方式") {
+                Picker("翻页方式", selection: pageModeBinding) {
+                    ForEach(ReaderPageMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -126,17 +172,74 @@ struct ReaderSettingsForm: View {
             Section("行距 \(Int(store.settings.lineSpacing))") {
                 Slider(value: lineSpacingBinding, in: 2...20, step: 1)
             }
+            Section {
+                Toggle("阅读时屏幕常亮", isOn: keepScreenOnBinding)
+            } footer: {
+                Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
+            }
             Section("预览") {
-                Text("山不在高，有仙则名。水不在深，有龙则灵。斯是陋室，惟吾德馨。")
-                    .font(store.settings.fontFamily.font(size: store.settings.fontSize))
-                    .lineSpacing(store.settings.lineSpacing)
-                    .foregroundColor(store.settings.theme.palette.foreground)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(store.settings.theme.palette.background)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                ZStack(alignment: .topLeading) {
+                    ReaderBackgroundView()
+                    Text("山不在高，有仙则名。水不在深，有龙则灵。斯是陋室，惟吾德馨。")
+                        .font(.system(size: store.settings.fontSize))
+                        .lineSpacing(store.settings.lineSpacing)
+                        .foregroundColor(store.settings.theme.palette.foreground)
+                        .padding(12)
+                }
+                .frame(maxWidth: .infinity, minHeight: 110, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .listRowInsets(EdgeInsets())
             }
         }
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem else { return }
+            Task { @MainActor in
+                await loadBackgroundPhoto(newItem)
+            }
+        }
+        .alert("提示", isPresented: photoErrorBinding) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(photoError ?? "")
+        }
+    }
+
+    private var photoErrorBinding: Binding<Bool> {
+        Binding(
+            get: { photoError != nil },
+            set: { if !$0 { photoError = nil } }
+        )
+    }
+
+    /// 从相册读图：缩放后转 JPEG 存沙盒，避免原图过大占空间。
+    private func loadBackgroundPhoto(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else {
+                photoError = "这张图片读不出来，换一张试试。"
+                return
+            }
+            let processed = Self.resizedJPEGData(from: image, maxDimension: 1600) ?? data
+            store.setCustomBackground(data: processed)
+        } catch {
+            photoError = "选择图片失败：\(error.localizedDescription)"
+        }
+        photoItem = nil
+    }
+
+    private static func resizedJPEGData(from image: UIImage, maxDimension: CGFloat) -> Data? {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension, longest > 0 else {
+            return image.jpegData(compressionQuality: 0.85)
+        }
+        let scale = maxDimension / longest
+        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return resized.jpegData(compressionQuality: 0.85)
     }
 
     private var themeBinding: Binding<ReaderTheme> {
@@ -146,10 +249,31 @@ struct ReaderSettingsForm: View {
         )
     }
 
-    private var fontFamilyBinding: Binding<ReaderFontFamily> {
+    private var useCustomBackgroundBinding: Binding<Bool> {
         Binding(
-            get: { store.settings.fontFamily },
-            set: { store.settings.fontFamily = $0 }
+            get: { store.settings.useCustomBackground },
+            set: { store.settings.useCustomBackground = $0 }
+        )
+    }
+
+    private var backgroundOpacityBinding: Binding<Double> {
+        Binding(
+            get: { store.settings.backgroundImageOpacity },
+            set: { store.settings.backgroundImageOpacity = $0 }
+        )
+    }
+
+    private var pageModeBinding: Binding<ReaderPageMode> {
+        Binding(
+            get: { store.settings.pageMode },
+            set: { store.settings.pageMode = $0 }
+        )
+    }
+
+    private var keepScreenOnBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.keepScreenOn },
+            set: { store.settings.keepScreenOn = $0 }
         )
     }
 
