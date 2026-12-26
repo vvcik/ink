@@ -1,7 +1,15 @@
 # ink（自建 iOS 小说阅读应用）
 
-自建的原生 iOS 小说阅读应用：SwiftUI，iOS 17+，只做本地导入阅读。
-底部两栏：书架 / 设置。
+自建的原生 iOS 小说阅读应用，只做本地导入阅读，底部两栏：书架 / 设置。
+同一仓库同时构建两个版本，功能一致，按设备系统选装：
+
+| 版本 | 技术 | 最低系统 | 适合设备 | 构建产物 |
+| --- | --- | --- | --- | --- |
+| iOS 17 版 | SwiftUI | iOS 17 | 新设备 | `ink-ios17-unsigned.ipa` |
+| iOS 12 版 | UIKit | iOS 12 | 旧设备、iOS 15 的 iPad | `ink-ios12-unsigned.ipa` |
+
+两个版本显示名都是 ink，Bundle ID 都是 `com.ink.novelreader`，
+装在不同设备上互不冲突；同一台设备只能装其中一个（后装的会覆盖先装的）。
 
 - 导入小说：书架页点「导入小说」选择本地 TXT，支持多选导入；
   UTF-8 与 GBK（GB_18030）自动识别，按「第X章/节/卷/回」等标题自动切章，
@@ -20,21 +28,26 @@
 2. 打开仓库的 **Actions** 页签，找到 **Build Unsigned IPA** 工作流。
    - 推送到 `main`/`master` 会自动触发；
    - 也可以点 **Run workflow** 手动触发。
-3. 等构建完成（约几分钟），点进这次运行记录，在页面底部 **Artifacts** 里下载
-   `XiangSeReader-unsigned-ipa`，解压得到 `XiangSeReader-unsigned.ipa`。
+3. 工作流里有两个并行 job：`build-ios17` 与 `build-ios12`，各构建一个版本。
+   等构建完成（约几分钟），点进这次运行记录，在页面底部 **Artifacts** 里按设备下载：
+   - 新设备（iOS 17+）：`ink-ios17-unsigned-ipa`，解压得到 `ink-ios17-unsigned.ipa`
+   - 旧设备 / iOS 15 的 iPad：`ink-ios12-unsigned-ipa`，解压得到 `ink-ios12-unsigned.ipa`
 
-构建过程（`.github/workflows/build-ipa.yml`）：macos-latest runner →
-`brew install xcodegen` → `xcodegen generate` 生成工程 →
+构建过程（`.github/workflows/build-ipa.yml`）：两个 job 并行 →
+各自 `brew install xcodegen` → `xcodegen generate` 生成工程 →
 `xcodebuild` 以 `CODE_SIGNING_ALLOWED=NO` 构建 Release iphoneos →
 把 `.app` 打成 `Payload/` 结构的未签名 IPA 并上传。
+其中 iOS 17 版在 macos-latest runner 上构建（scheme `XiangSeReader`），
+iOS 12 版在 macos-15 runner 上构建（scheme `InkLegacy`，
+该镜像默认 Xcode 16.4，仍支持 iOS 12 部署目标）。
 
 ## 二、签名并安装到手机
 
-任选一种，取决于你的设备系统与工具：
+先按设备系统选对 IPA（iOS 17 版装不到旧系统上），再任选一种签名方式：
 
 ### TrollStore（免签名，永久有效）
 
-设备已装 TrollStore 的话，直接把 `XiangSeReader-unsigned.ipa` 传到手机，
+设备已装 TrollStore 的话，直接把 IPA 传到手机，
 用 TrollStore 打开安装即可，无需签名、不会过期。
 （TrollStore 支持的系统版本有限，以其官网说明为准。）
 
@@ -62,8 +75,11 @@ xcodegen generate
 open XiangSeReader.xcodeproj
 ```
 
-在 Xcode 里选中 XiangSeReader target → Signing & Capabilities →
-勾选 Automatically manage signing 并选择你的 Team，连接 iPhone 后 Run 即可。
+工程里有两个 target：`XiangSeReader`（SwiftUI，iOS 17+）与
+`InkLegacy`（UIKit，iOS 12+）。在 Xcode 里选中要运行的 target →
+Signing & Capabilities → 勾选 Automatically manage signing 并选择你的 Team，
+连接设备后 Run 即可。注意新版 Xcode（26+）最低部署目标为 iOS 15，
+本地构建 iOS 12 版需要 Xcode 16.x。
 工程由 `project.yml`（XcodeGen）定义，`.xcodeproj` 不入库，改配置请改 `project.yml` 后重新生成。
 
 ## 四、导入说明与已知限制
@@ -72,21 +88,24 @@ open XiangSeReader.xcodeproj
 - 书名取文件名；同名文件重复导入会生成两本，可在书架长按删除多余的。
 - 未签名 IPA 必须自行签名侧载（见上）；无开发者账号时 7 天需续签。
 - 应用图标为占位图，替换 `Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png`
-  （1024×1024 PNG）即可换成自己的图标。
+  （1024×1024 PNG）即可换成自己的图标，两个版本共用同一套资产。
 
 ## 工程结构
 
 ```
-project.yml                     XcodeGen 工程定义（显式源文件清单、Info.plist 属性）
-.github/workflows/build-ipa.yml GitHub Actions 构建未签名 IPA
-Sources/
+project.yml                     XcodeGen 工程定义（双 target、显式源文件清单、Info.plist 属性）
+.github/workflows/build-ipa.yml GitHub Actions 双 job 构建两个未签名 IPA
+Sources/                        SwiftUI 版（iOS 17+）
   App/                          入口与两栏 Tab（书架/设置）
   Models/                       书籍/章节/书签/阅读设置
   Services/                     持久化、TXT 导入（解码+切章）、全局状态
   Views/                        书架/详情/设置/阅读器
-Resources/Assets.xcassets       图标与强调色
+Legacy/Sources/                 UIKit 版（iOS 12+，独立实现，不与 SwiftUI 版共享源码）
+Legacy/Resources/               UIKit 版启动屏
+Resources/Assets.xcassets       图标与强调色（两个版本共用）
 ```
 
-- 应用名：ink；Bundle ID：`com.ink.novelreader`；部署目标 iOS 17
+- 应用名：ink；Bundle ID：`com.ink.novelreader`（两个版本相同）
+- 部署目标：SwiftUI 版 iOS 17，UIKit 版 iOS 12
 - 无第三方依赖
 - 持久化：Codable + JSON 文件（Documents），未用 SwiftData/CoreData
