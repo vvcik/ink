@@ -28,14 +28,22 @@ enum FileStore {
         return try? decoder.decode(T.self, from: data)
     }
 
-    static func save<T: Encodable>(_ value: T, to relativePath: String) {
+    /// 保存 JSON，返回是否成功（导入入库时要能上报失败，不能静默）。
+    /// pretty=false 时不做格式化：章节正文几 MB 起，prettyPrinted 又慢又占空间。
+    @discardableResult
+    static func save<T: Encodable>(_ value: T, to relativePath: String, pretty: Bool = true) -> Bool {
         let fileURL = url(for: relativePath)
         ensureParentDirectory(of: fileURL)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(value) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        encoder.outputFormatting = pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]
+        guard let data = try? encoder.encode(value) else { return false }
+        do {
+            try data.write(to: fileURL, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: 章节目录与正文
@@ -44,8 +52,9 @@ enum FileStore {
         load([Chapter].self, from: "chapters/\(bookID.uuidString).json") ?? []
     }
 
-    static func saveChapters(_ chapters: [Chapter], bookID: UUID) {
-        save(chapters, to: "chapters/\(bookID.uuidString).json")
+    @discardableResult
+    static func saveChapters(_ chapters: [Chapter], bookID: UUID) -> Bool {
+        save(chapters, to: "chapters/\(bookID.uuidString).json", pretty: false)
     }
 
     // MARK: 原始数据（自定义背景图片）

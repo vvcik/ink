@@ -56,14 +56,20 @@ final class LibraryStore: ObservableObject {
         books.first { $0.id == id }
     }
 
+    /// 入库：先写章节文件，成功后再进书架；返回是否持久化成功。
+    /// 失败时不把书放进书架，避免「书架有书但正文丢了」且无提示。
     @discardableResult
-    func addBook(title: String, author: String = "", chapters: [Chapter]) -> Book {
+    func addBook(title: String, author: String = "", chapters: [Chapter]) -> Bool {
         var book = Book(title: title, author: author)
         book.coverColorIndex = title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % BookCoverView.paletteCount
         book.totalChapters = chapters.count
-        books.insert(book, at: 0)
-        saveChapters(chapters, for: book.id)
-        return book
+        chaptersByBook[book.id] = chapters
+        guard FileStore.saveChapters(chapters, bookID: book.id) else {
+            chaptersByBook[book.id] = nil
+            return false
+        }
+        books.insert(book, at: 0) // didSet 同步写 books.json
+        return FileStore.save(books, to: "books.json")
     }
 
     func deleteBook(_ book: Book) {

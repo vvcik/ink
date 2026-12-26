@@ -26,7 +26,7 @@ struct SettingsView: View {
                 }
 
                 Section("说明") {
-                    Text("在「书架」点「导入小说」选择本地 TXT 文件即可阅读，支持多选导入，UTF-8 / GBK 编码自动识别，章节自动切分；也可以在「文件」App 里用 ink 打开 TXT。阅读时点屏幕中央调出工具栏，翻页模式点左右两侧或滑动翻页。")
+                    Text("在「书架」点「导入小说」选择本地 TXT / EPUB 文件即可阅读，支持多选导入，TXT 编码自动识别、章节自动切分；也可以在「文件」App 里用 ink 打开。阅读时点屏幕中央调出工具栏，翻页模式点左右两侧或滑动翻页。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     Text("数据保存在本机 Documents 目录，可通过「文件」App 查看与备份。")

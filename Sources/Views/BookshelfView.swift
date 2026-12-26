@@ -8,6 +8,18 @@ struct BookshelfView: View {
     @State private var readerTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
     @State private var isImporting = false
+    /// 导入批次号：看门狗与完成回调靠它对齐，避免旧批次误复位新批次
+    @State private var importGeneration = 0
+
+    /// 可选文件类型：TXT / EPUB 优先，.data 兜底（微信/网盘的 txt 常被标成 data）
+    private static var importContentTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text]
+        if let epub = UTType(filenameExtension: "epub") {
+            types.append(epub)
+        }
+        types.append(.data)
+        return types
+    }
 
     var body: some View {
         NavigationStack {
@@ -43,7 +55,7 @@ struct BookshelfView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        showingImporter = true
+                        startPickingFiles()
                     } label: {
                         Label("导入小说", systemImage: "plus")
                     }
@@ -52,28 +64,42 @@ struct BookshelfView: View {
             .fullScreenCover(item: $readerTarget) { target in
                 ReaderView(bookID: target.bookID, startChapterIndex: target.chapterIndex)
             }
-            .alert("提示", isPresented: alertBinding) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(alertMessage ?? "")
-            }
-            .overlay {
-                if isImporting {
-                    importingOverlay
-                }
-            }
         }
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.plainText, .text, .data],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImport(result)
+        // 选择器 / alert / 遮罩都在 NavigationStack 外层同级挂载，
+        // 避免呈现层级冲突导致选完文件没反应、报错弹窗不显示。
+        .sheet(isPresented: $showingImporter) {
+            DocumentPickerView(contentTypes: Self.importContentTypes) { urls in
+                showingImporter = false
+                if urls.isEmpty {
+                    // 用户取消：不打扰
+                    return
+                }
+                importURLs(urls, cleanupCopies: true)
+            }
+            .ignoresSafeArea()
+        }
+        .alert("提示", isPresented: alertBinding) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
+        .overlay {
+            if isImporting {
+                importingOverlay
+            }
         }
         .onOpenURL { url in
-            // 在「文件」等 App 里「用 ink 打开」TXT 时走这里
-            importURLs([url])
+            // 在「文件」等 App 里「用 ink 打开」TXT / EPUB 时走这里
+            importURLs([url], cleanupCopies: false)
         }
+    }
+
+    private func startPickingFiles() {
+        if isImporting {
+            alertMessage = "正在导入上一批文件，请稍候"
+            return
+        }
+        showingImporter = true
     }
 
     private var importingOverlay: some View {
@@ -100,9 +126,9 @@ struct BookshelfView: View {
 
     private var importButton: some View {
         Button {
-            showingImporter = true
+            startPickingFiles()
         } label: {
-            Label("导入小说（TXT）", systemImage: "square.and.arrow.down")
+            Label("导入小说（TXT / EPUB）", systemImage: "square.and.arrow.down")
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         }
@@ -113,9 +139,9 @@ struct BookshelfView: View {
         ContentUnavailableView {
             Label("书架是空的", systemImage: "books.vertical")
         } description: {
-            Text("导入本地 TXT 小说即可开始阅读，支持 UTF-8 / GBK 编码与多选导入，章节会自动切分。")
+            Text("导入本地 TXT / EPUB 小说即可开始阅读，支持多选导入，TXT 章节会自动切分。")
         } actions: {
-            Button("导入小说") { showingImporter = true }
+            Button("导入小说") { startPickingFiles() }
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -248,34 +274,50 @@ struct BookshelfView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            importURLs(urls)
-        case .failure(let error):
-            // 用户取消选择时系统也会回调 failure，不用弹提示
-            let nsError = error as NSError
-            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
-                return
-            }
-            alertMessage = "导入失败：\(error.localizedDescription)"
+    /// 导入一批文件。任一步失败都弹 alert 说明阶段与原因，绝不静默；
+    /// 遮罩有看门狗兜底复位，不会永久挡住界面。
+    /// - cleanupCopies: 选择器 asCopy 拷贝进沙盒的文件，导入完删掉省空间；
+    ///   onOpenURL 的原地文件不能删。
+    private func importURLs(_ urls: [URL], cleanupCopies: Bool) {
+        guard !urls.isEmpty else {
+            alertMessage = "没有选到文件，请重新选择"
+            return
         }
-    }
-
-    private func importURLs(_ urls: [URL]) {
-        guard !urls.isEmpty, !isImporting else { return }
+        guard !isImporting else {
+            alertMessage = "正在导入上一批文件，请稍候再试"
+            return
+        }
         isImporting = true
+        importGeneration += 1
+        let generation = importGeneration
+
+        // 看门狗：超过 3 分钟还没完成，先撤遮罩并提示，
+        // 后台任务继续跑，完成时仍会入库并弹结果。
         Task { @MainActor in
-            // 解码 + 切章在后台做，避免大文件卡住界面
+            try? await Task.sleep(nanoseconds: 180_000_000_000)
+            if isImporting && importGeneration == generation {
+                isImporting = false
+                alertMessage = "导入耗时较长，已转入后台继续，完成后会再提示"
+            }
+        }
+
+        Task { @MainActor in
+            // 读取 + 解码 + 切章在后台做，避免大文件卡住界面
             let results = await Task.detached(priority: .userInitiated) {
                 urls.map { url -> ImportOutcome in
                     do {
-                        return ImportOutcome(book: try TextImporter.importTXT(url: url), errorMessage: nil)
+                        return ImportOutcome(book: try BookImporter.importBook(url: url), errorMessage: nil)
                     } catch {
                         return ImportOutcome(book: nil, errorMessage: error.localizedDescription)
                     }
                 }
             }.value
+
+            if cleanupCopies {
+                for url in urls {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
 
             var importedTitles: [String] = []
             var failures: [String] = []
@@ -283,15 +325,22 @@ struct BookshelfView: View {
                 if let imported = outcome.book {
                     if imported.chapters.isEmpty {
                         failures.append("《\(imported.title)》没有可读内容")
-                    } else {
-                        store.addBook(title: imported.title, chapters: imported.chapters)
+                    } else if store.addBook(
+                        title: imported.title,
+                        author: imported.author,
+                        chapters: imported.chapters
+                    ) {
                         importedTitles.append("《\(imported.title)》\(imported.chapters.count) 章")
+                    } else {
+                        failures.append("《\(imported.title)》入库保存失败（存储空间不足？）")
                     }
                 } else {
                     failures.append("\(url.lastPathComponent)：\(outcome.errorMessage ?? "读取失败")")
                 }
             }
-            isImporting = false
+            if importGeneration == generation {
+                isImporting = false
+            }
             var message = ""
             if !importedTitles.isEmpty {
                 message += "已导入 " + importedTitles.joined(separator: "、")
@@ -300,7 +349,9 @@ struct BookshelfView: View {
                 if !message.isEmpty { message += "\n" }
                 message += "未导入：" + failures.joined(separator: "；")
             }
-            alertMessage = message.isEmpty ? nil : message
+            // 等选择器 sheet 收起动画结束再弹 alert，避免呈现冲突被吞
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            alertMessage = message.isEmpty ? "导入完成" : message
         }
     }
 }

@@ -4,10 +4,11 @@ options:
   deploymentTarget:
     iOS: "17.0"
   # 图标 PNG 以 base64 文本入库（推送方式传不了二进制），
-  # 生成工程后自动解码到 AppIcon 资产目录（两个版本共用）
+  # 生成工程后自动解码到 AppIcon 资产目录
   postGenCommand: "base64 -D -i Resources/icon-1024.png.b64 -o Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png || base64 -d Resources/icon-1024.png.b64 > Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 targets:
-  # SwiftUI 版：iOS 17+，给新设备用（产物 ink-ios17-unsigned.ipa）
+  # SwiftUI 版：iOS 17+（产物 ink-unsigned.ipa）。
+  # iOS 12 UIKit 版已停更，源码保留在 Legacy/，不再构建。
   XiangSeReader:
     type: application
     platform: iOS
@@ -20,12 +21,14 @@ targets:
       - Sources/Services/FileStore.swift
       - Sources/Services/LibraryStore.swift
       - Sources/Services/TextImporter.swift
+      - Sources/Services/EPUBImporter.swift
       - Sources/Views/BookshelfView.swift
       - Sources/Views/BookDetailView.swift
       - Sources/Views/ReaderView.swift
       - Sources/Views/ReaderPaginator.swift
       - Sources/Views/SettingsView.swift
       - Sources/Views/Components.swift
+      - Sources/Views/DocumentPickerView.swift
       - path: Resources
         excludes:
           - icon-1024.png.b64
@@ -33,7 +36,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDevelopmentRegion: "$(DEVELOPMENT_LANGUAGE)"
-        CFBundleDisplayName: "⠀"
+        CFBundleDisplayName: "ink"
         CFBundleExecutable: "$(EXECUTABLE_NAME)"
         CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
         CFBundleInfoDictionaryVersion: "6.0"
@@ -50,10 +53,10 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # 通过「文件」App 共享 Documents，方便导入 TXT 与导出数据
+        # 通过「文件」App 共享 Documents，方便导入小说与导出数据
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        # 声明可打开 TXT：在「文件」等 App 里可选择用 ink 打开导入
+        # 声明可打开 TXT / EPUB：在「文件」等 App 里可选择用 ink 打开导入
         CFBundleDocumentTypes:
           - CFBundleTypeName: "Text Document"
             CFBundleTypeRole: Viewer
@@ -61,6 +64,11 @@ targets:
             LSItemContentTypes:
               - public.plain-text
               - public.text
+          - CFBundleTypeName: "EPUB Document"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.idpf.epub-container
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ink.novelreader
@@ -71,77 +79,11 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-
-  # UIKit 版：iOS 12+，给旧设备与 iOS 15 的 iPad 用（产物 ink-ios12-unsigned.ipa）
-  InkLegacy:
-    type: application
-    platform: iOS
-    deploymentTarget: "12.0"
-    sources:
-      # 显式列出源文件，避免编入仓库残留文件
-      - Legacy/Sources/AppDelegate.swift
-      - Legacy/Sources/Models.swift
-      - Legacy/Sources/LibraryStore.swift
-      - Legacy/Sources/TextImporter.swift
-      - Legacy/Sources/UIHelpers.swift
-      - Legacy/Sources/BookshelfViewController.swift
-      - Legacy/Sources/BookDetailViewController.swift
-      - Legacy/Sources/ReaderViewController.swift
-      - Legacy/Sources/SettingsViewController.swift
-      - Legacy/Resources/LaunchScreen.storyboard
-      - path: Resources
-        excludes:
-          - icon-1024.png.b64
-    info:
-      path: Legacy/Info.plist
-      properties:
-        CFBundleDevelopmentRegion: "$(DEVELOPMENT_LANGUAGE)"
-        CFBundleDisplayName: "⠀"
-        CFBundleExecutable: "$(EXECUTABLE_NAME)"
-        CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
-        CFBundleInfoDictionaryVersion: "6.0"
-        CFBundleName: "$(PRODUCT_NAME)"
-        CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        LSRequiresIPhoneOS: true
-        ITSAppUsesNonExemptEncryption: false
-        UILaunchStoryboardName: "LaunchScreen"
-        UIViewControllerBasedStatusBarAppearance: true
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        "UISupportedInterfaceOrientations~ipad":
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        # 通过「文件」App 共享 Documents，方便导入 TXT 与导出数据
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ink.novelreader
-        PRODUCT_NAME: InkLegacy
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        SWIFT_VERSION: "5.0"
-        TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   XiangSeReader:
     build:
       targets:
         XiangSeReader: all
-    run:
-      config: Debug
-    archive:
-      config: Release
-  InkLegacy:
-    build:
-      targets:
-        InkLegacy: all
     run:
       config: Debug
     archive:

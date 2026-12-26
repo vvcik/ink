@@ -22,9 +22,39 @@ enum TextDecoding {
            let text = String(data: data, encoding: .utf16) {
             return text
         }
+        // 无 BOM 的 UTF-16：靠 NUL 交替规律识别（中文 UTF-16 每字一字节常为 0）
+        if let encoding = utf16EncodingWithoutBOM(data: data),
+           let text = String(data: data, encoding: encoding) {
+            return text
+        }
         if let text = String(data: data, encoding: .utf8) { return text }
         if let text = String(data: data, encoding: gb18030) { return text }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 抽样判断无 BOM UTF-16：奇数位（LE）或偶数位（BE）大量为 0。
+    static func utf16EncodingWithoutBOM(data: Data) -> String.Encoding? {
+        let sample = [UInt8](data.prefix(4096))
+        guard sample.count >= 100 else { return nil }
+        var evenZeros = 0
+        var oddZeros = 0
+        var pairs = 0
+        var i = 0
+        while i + 1 < sample.count {
+            if sample[i] == 0 { evenZeros += 1 }
+            if sample[i + 1] == 0 { oddZeros += 1 }
+            pairs += 1
+            i += 2
+        }
+        guard pairs > 0 else { return nil }
+        // UTF-16LE：高字节（奇数位）多为 0；UTF-16BE 反之。
+        // 阈值取 30%：纯中文 UTF-16 高字节不全为 0（如 0x4E2D 高字节 0x4E），
+        // 但标点/数字/换行等会拉高比例；同时要求另一侧明显更低，避免误判二进制。
+        let evenRatio = Double(evenZeros) / Double(pairs)
+        let oddRatio = Double(oddZeros) / Double(pairs)
+        if oddRatio > 0.30 && evenRatio < 0.05 { return .utf16LittleEndian }
+        if evenRatio > 0.30 && oddRatio < 0.05 { return .utf16BigEndian }
+        return nil
     }
 }
 
@@ -33,6 +63,7 @@ enum TextImporter {
 
     struct ImportedBook: Sendable {
         var title: String
+        var author: String = ""
         var chapters: [Chapter]
     }
 
@@ -45,7 +76,7 @@ enum TextImporter {
             case .emptyFile:
                 return "文件是空的"
             case .notTextFile:
-                return "不是文本文件（只支持 TXT 小说）"
+                return "不是文本文件（只支持 TXT / EPUB 小说）"
             }
         }
     }
@@ -58,16 +89,22 @@ enum TextImporter {
             if accessing { url.stopAccessingSecurityScopedResource() }
         }
         let data = try readDataCoordinated(url: url)
+        let title = url.deletingPathExtension().lastPathComponent
+        return try importTXT(data: data, title: title)
+    }
+
+    /// 已读入内存的 TXT 数据解析（BookImporter 分发时用，避免重复读文件）
+    static func importTXT(data: Data, title: String) throws -> ImportedBook {
         guard !data.isEmpty else { throw ImportError.emptyFile }
         guard looksLikeText(data) else { throw ImportError.notTextFile }
         let text = TextDecoding.decode(data: data)
-        let title = url.deletingPathExtension().lastPathComponent
+        guard !text.trimmed.isEmpty else { throw ImportError.emptyFile }
         return ImportedBook(title: title, chapters: splitChapters(text: text))
     }
 
     /// 用 NSFileCoordinator 读取：文件在 iCloud 还没下载时，
     /// 协调读取会先把它下载下来，直接 Data(contentsOf:) 会失败。
-    private static func readDataCoordinated(url: URL) throws -> Data {
+    static func readDataCoordinated(url: URL) throws -> Data {
         var readData: Data?
         var readError: Error?
         var coordinatorError: NSError?
@@ -88,17 +125,26 @@ enum TextImporter {
         throw ImportError.emptyFile
     }
 
-    /// 粗略判断是不是文本：抽样前 8KB，NUL 字节占比过高视为二进制文件。
-    /// （放宽 fileImporter 类型后，用户可能误选图片/压缩包等文件。）
+    /// 粗略判断是不是文本：只拒明显二进制，正常 TXT（UTF-8/GBK/UTF-16）一律放行。
+    /// （放宽选择器类型后，用户可能误选图片/压缩包等文件。）
     private static func looksLikeText(_ data: Data) -> Bool {
-        let sample = data.prefix(8192)
+        let sample = data.prefix(65536)
         guard !sample.isEmpty else { return false }
-        // UTF-16 文本每个 ASCII 字符都带一个 NUL，先按 BOM 放行
+        // UTF-16（带 BOM 或无 BOM）每字带 NUL 字节，先放行
         if sample.starts(with: [0xFF, 0xFE]) || sample.starts(with: [0xFE, 0xFF]) {
             return true
         }
-        let nulCount = sample.filter { $0 == 0 }.count
-        return Double(nulCount) / Double(sample.count) < 0.02
+        if TextDecoding.utf16EncodingWithoutBOM(data: data) != nil {
+            return true
+        }
+        // 统计 NUL 与其它控制字符（\t \n \r 除外）占比
+        var suspicious = 0
+        for byte in sample {
+            if byte == 0 || (byte < 0x09) || (byte > 0x0D && byte < 0x20) {
+                suspicious += 1
+            }
+        }
+        return Double(suspicious) / Double(sample.count) < 0.02
     }
 
     static func splitChapters(text: String) -> [Chapter] {
@@ -175,35 +221,52 @@ enum TextImporter {
         return chapters
     }
 
-    /// 无章节标题时按约 6000 字切分（尽量在段落边界断开）
+    /// 无章节标题时按约 6000 字切分（尽量在段落边界断开）。
+    /// 用 NSString 下标推进，整体 O(n)；旧实现对 Substring 反复 .count
+    /// 在几 MB 无标题文本上是 O(n²)，会像卡死一样长时间无反应。
     private static func chaptersByLength(text: String) -> [Chapter] {
-        let trimmedText = text.trimmed
-        guard !trimmedText.isEmpty else { return [] }
+        let nsText = text.trimmed as NSString
+        guard nsText.length > 0 else { return [] }
         let targetLength = 6000
         var chapters: [Chapter] = []
-        var remaining = Substring(trimmedText)
-        while !remaining.isEmpty {
-            if remaining.count <= targetLength {
+        var start = 0
+        while start < nsText.length {
+            let remaining = nsText.length - start
+            var end = min(start + targetLength, nsText.length)
+            if remaining > targetLength {
+                // 在窗口后半段找段落边界，避免切得太碎
+                let searchRange = NSRange(
+                    location: start + targetLength / 2,
+                    length: targetLength / 2
+                )
+                let breakRange = nsText.range(
+                    of: "\n\n",
+                    options: .backwards,
+                    range: searchRange
+                )
+                if breakRange.location != NSNotFound {
+                    end = breakRange.location
+                }
+            }
+            let content = nsText
+                .substring(with: NSRange(location: start, length: end - start))
+                .trimmed
+            if !content.isEmpty {
                 chapters.append(Chapter(
                     index: chapters.count,
                     title: "第\(chapters.count + 1)部分",
-                    content: String(remaining).trimmed
+                    content: content
                 ))
-                break
             }
-            let cutIndex = remaining.index(remaining.startIndex, offsetBy: targetLength)
-            var slice = remaining[..<cutIndex]
-            if let paragraphBreak = slice.range(of: "\n\n", options: .backwards) {
-                slice = remaining[..<paragraphBreak.lowerBound]
-            }
-            chapters.append(Chapter(
-                index: chapters.count,
-                title: "第\(chapters.count + 1)部分",
-                content: String(slice).trimmed
-            ))
-            remaining = remaining[slice.endIndex...]
-            while remaining.first == "\n" || remaining.first == " " {
-                remaining = remaining.dropFirst()
+            start = end
+            // 跳过段间空白，避免空章与死循环
+            while start < nsText.length {
+                let scalar = nsText.character(at: start)
+                if scalar == 0x0A || scalar == 0x20 || scalar == 0x09 {
+                    start += 1
+                } else {
+                    break
+                }
             }
         }
         return chapters
