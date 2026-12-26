@@ -17,8 +17,12 @@ struct ReaderView: View {
     @State private var contentSize: CGSize = .zero
     @State private var showBars = false
     @State private var showingTOC = false
+    /// 底部设置面板（香色风格）是否展开
     @State private var showingSettings = false
     @State private var showingBookmarks = false
+    /// 底栏章节进度滑杆：拖动中的目标章节（松手才跳转）
+    @State private var sliderChapter: Double = 0
+    @State private var isDraggingChapterSlider = false
     /// 切章后落到第一页还是最后一页（上一页跨章时落到上一章最后一页）
     @State private var pendingPageTarget: PageTarget = .first
     /// 左右平移动画：当前页的横向偏移（跟手拖动 / 点按动画共用）
@@ -87,7 +91,14 @@ struct ReaderView: View {
                     VStack(spacing: 0) {
                         headerBar(geo: geo)
                         Spacer()
-                        bottomBar(geo: geo)
+                        if showingSettings {
+                            ReaderSettingsPanel()
+                                .padding(.bottom, effectiveBottomInset(geo: geo))
+                                .background(Color(white: 0.12).opacity(0.97))
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else {
+                            bottomBar(geo: geo)
+                        }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .transition(.opacity)
@@ -104,6 +115,7 @@ struct ReaderView: View {
                     store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: pageIndex)
                 }
                 applyKeepScreenOn()
+                sliderChapter = Double(chapterIndex)
                 updateContentSize(geo: geo)
             }
             .onChange(of: geo.size) { _, _ in
@@ -130,10 +142,14 @@ struct ReaderView: View {
         .ignoresSafeArea()
         .statusBarHidden(!showBars)
         .animation(.easeInOut(duration: 0.2), value: showBars)
+        .animation(.easeInOut(duration: 0.25), value: showingSettings)
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: chapterIndex) { _, newIndex in
+            if !isDraggingChapterSlider {
+                sliderChapter = Double(newIndex)
+            }
             repaginate(target: pendingPageTarget)
             pendingPageTarget = .first
             store.updateProgress(bookID: bookID, chapterIndex: newIndex, pageIndex: pageIndex)
@@ -153,20 +169,12 @@ struct ReaderView: View {
             refreshAdjacentPages()
         }
         .onChange(of: store.settings.keepScreenOn) { _, _ in applyKeepScreenOn() }
+        .onChange(of: showBars) { _, visible in
+            if !visible { showingSettings = false }
+        }
         .sheet(isPresented: $showingTOC) { tocSheet }
         .sheet(isPresented: $showingBookmarks) { bookmarksSheet }
-        .sheet(isPresented: $showingSettings) {
-            NavigationStack {
-                ReaderSettingsForm()
-                    .navigationTitle("阅读设置")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { showingSettings = false }
-                        }
-                    }
-            }
-        }
+
     }
 
     // MARK: - 安全区
@@ -205,81 +213,124 @@ struct ReaderView: View {
 
     // MARK: - 全屏工具栏
 
+    /// 顶栏（香色风格深色）：返回 + 书名 + 书签（点按添加/取消当前章书签）
     private func headerBar(geo: GeometryProxy) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "chevron.down")
-                    .frame(width: 36, height: 36)
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(book?.title ?? "")
-                    .font(.subheadline.bold())
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(currentChapter?.title ?? "")
-                    .font(.caption)
-                    .foregroundColor(palette.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .layoutPriority(1)
+            Text(book?.title ?? "")
+                .font(.subheadline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
             Spacer(minLength: 8)
-            if !chapters.isEmpty {
-                Text("第 \(chapterIndex + 1)/\(chapters.count) 章")
-                    .font(.caption)
-                    .foregroundColor(palette.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
+            Button {
+                toggleBookmark()
+            } label: {
+                Image(systemName: isCurrentBookmarked ? "bookmark.fill" : "bookmark")
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
+            .disabled(currentChapter == nil)
+            .opacity(currentChapter == nil ? 0.35 : 1)
+            .accessibilityLabel(isCurrentBookmarked ? "取消书签" : "添加书签")
         }
-        .frame(width: geo.size.width - 24)
-        .foregroundColor(palette.foreground)
-        .padding(.horizontal, 12)
-        .padding(.top, max(effectiveTopInset(geo: geo), 12) + 6)
-        .padding(.bottom, 10)
-        .background(palette.background.opacity(0.96))
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.4)
-        }
+        .frame(width: geo.size.width - 16)
+        .foregroundColor(.white)
+        .padding(.horizontal, 8)
+        .padding(.top, max(effectiveTopInset(geo: geo), 12))
+        .padding(.bottom, 6)
+        .background(Color.black.opacity(0.85))
     }
 
+    /// 底栏（香色风格深色两行）：
+    /// 第一行 上一章 | 章节进度滑杆 | 下一章（拖动显示目标章节名，松手跳转）；
+    /// 第二行 目录 / 书签（列表）/ 设置（展开底部设置面板）等宽按钮。
     private func bottomBar(geo: GeometryProxy) -> some View {
-        // 五项等宽均分屏宽，不用 Spacer 撑（容器尺寸异常时 Spacer
-        // 会把按钮挤出屏幕右侧）。
-        HStack(spacing: 0) {
-            barButton(title: "上一章", icon: "chevron.left", disabled: chapterIndex <= 0) {
-                jumpToChapter(chapterIndex - 1)
+        VStack(spacing: 0) {
+            if isDraggingChapterSlider, let target = sliderTargetChapter {
+                Text(target.title)
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.75))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 8)
             }
-            barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
-                showingTOC = true
+            HStack(spacing: 12) {
+                chapterStepButton(title: "上一章", disabled: chapterIndex <= 0) {
+                    jumpToChapter(chapterIndex - 1)
+                }
+                Slider(
+                    value: $sliderChapter,
+                    in: 0...Double(max(chapters.count - 1, 1)),
+                    step: 1
+                ) { editing in
+                    isDraggingChapterSlider = editing
+                    if !editing {
+                        jumpToChapter(Int(sliderChapter.rounded()))
+                    }
+                }
+                .disabled(chapters.count <= 1)
+                chapterStepButton(
+                    title: "下一章",
+                    disabled: chapterIndex >= chapters.count - 1
+                ) {
+                    jumpToChapter(chapterIndex + 1)
+                }
             }
-            barButton(
-                title: "书签",
-                icon: isCurrentBookmarked ? "bookmark.fill" : "bookmark",
-                disabled: currentChapter == nil
-            ) {
-                toggleBookmark()
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            Divider().background(Color.white.opacity(0.12))
+            HStack(spacing: 0) {
+                barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
+                    showingTOC = true
+                }
+                barButton(title: "书签", icon: "bookmark", disabled: chapters.isEmpty) {
+                    showingBookmarks = true
+                }
+                barButton(title: "设置", icon: "textformat.size", disabled: false) {
+                    showingSettings = true
+                }
             }
-            barButton(title: "设置", icon: "textformat.size", disabled: false) {
-                showingSettings = true
-            }
-            barButton(
-                title: "下一章",
-                icon: "chevron.right",
-                disabled: chapterIndex >= chapters.count - 1
-            ) {
-                jumpToChapter(chapterIndex + 1)
-            }
+            .padding(.top, 6)
+            .padding(.bottom, max(effectiveBottomInset(geo: geo), 10))
         }
         .frame(width: geo.size.width)
-        .padding(.top, 10)
-        .padding(.bottom, max(effectiveBottomInset(geo: geo), 10) + 6)
-        .background(palette.background.opacity(0.96))
-        .overlay(alignment: .top) {
-            Divider().opacity(0.4)
+        .foregroundColor(.white)
+        .background(Color.black.opacity(0.85))
+    }
+
+    /// 滑杆拖动时指向的目标章节
+    private var sliderTargetChapter: Chapter? {
+        let index = Int(sliderChapter.rounded())
+        return chapters.indices.contains(index) ? chapters[index] : nil
+    }
+
+    private func chapterStepButton(
+        title: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
         }
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
     }
 
     private func barButton(
@@ -299,7 +350,6 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .foregroundColor(palette.foreground)
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1)
     }
@@ -503,7 +553,13 @@ struct ReaderView: View {
             if showBars {
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { showBars = false }
+                    .onTapGesture {
+                        if showingSettings {
+                            showingSettings = false
+                        } else {
+                            showBars = false
+                        }
+                    }
             } else {
                 HStack(spacing: 0) {
                     Color.clear.frame(width: geo.size.width / 3)
@@ -526,6 +582,11 @@ struct ReaderView: View {
     }
 
     private func handleTap(x: CGFloat, width: CGFloat) {
+        if showingSettings {
+            // 设置面板展开时，点面板外先收起面板（工具栏保持显示）
+            showingSettings = false
+            return
+        }
         if showBars {
             // 工具栏显示时，点正文区域先收起工具栏，避免误翻页
             showBars = false
@@ -709,6 +770,10 @@ struct ReaderView: View {
             .simultaneousGesture(
                 SpatialTapGesture()
                     .onEnded { value in
+                        if showingSettings {
+                            showingSettings = false
+                            return
+                        }
                         // 滚动模式只用中间区域切换工具栏
                         let width = geo.size.width
                         if value.location.x >= width / 3 && value.location.x <= width * 2 / 3 {
@@ -947,7 +1012,7 @@ struct ReaderView: View {
                     ContentUnavailableView(
                         "暂无书签",
                         systemImage: "bookmark",
-                        description: Text("点屏幕中央调出工具栏，再点「书签」即可添加。")
+                        description: Text("点屏幕中央调出工具栏，再点顶栏右侧的书签图标即可添加。")
                     )
                 } else {
                     List {

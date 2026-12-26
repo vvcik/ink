@@ -23,7 +23,6 @@ targets:
       - Sources/Services/TextImporter.swift
       - Sources/Services/EPUBImporter.swift
       - Sources/Views/BookshelfView.swift
-      - Sources/Views/BookDetailView.swift
       - Sources/Views/ReaderView.swift
       - Sources/Views/ReaderPaginator.swift
       - Sources/Views/SettingsView.swift

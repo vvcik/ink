@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 设置页：只保留阅读相关设置，全部平铺在一级页面，
-/// 与阅读器内「设置」共用同一表单组件（额外显示启动继续阅读开关）。
+/// 阅读器内「设置」是底部面板（ReaderSettingsPanel），设置项与这里一致。
 struct SettingsView: View {
     var body: some View {
         NavigationStack {

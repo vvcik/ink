@@ -5,6 +5,8 @@ struct BookshelfView: View {
     @EnvironmentObject private var store: LibraryStore
     @AppStorage("bookshelfLayout") private var layout: String = "grid"
     @State private var showingImporter = false
+    /// 点书直接进阅读器（全屏呈现，恢复上次章节/页码），不经详情页
+    @State private var readingTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
     @State private var isImporting = false
     /// 导入批次号：看门狗与完成回调靠它对齐，避免旧批次误复位新批次
@@ -62,6 +64,13 @@ struct BookshelfView: View {
         }
         // 选择器 / alert / 遮罩都在 NavigationStack 外层同级挂载，
         // 避免呈现层级冲突导致选完文件没反应、报错弹窗不显示。
+        .fullScreenCover(item: $readingTarget) { target in
+            ReaderView(
+                bookID: target.bookID,
+                startChapterIndex: target.chapterIndex,
+                startPageIndex: target.pageIndex
+            )
+        }
         .sheet(isPresented: $showingImporter) {
             DocumentPickerView(contentTypes: Self.importContentTypes) { urls in
                 showingImporter = false
@@ -140,8 +149,8 @@ struct BookshelfView: View {
             spacing: 20
         ) {
             ForEach(store.books) { book in
-                NavigationLink {
-                    BookDetailView(bookID: book.id)
+                Button {
+                    openBook(book)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         BookCoverView(
@@ -176,8 +185,8 @@ struct BookshelfView: View {
     private var listView: some View {
         LazyVStack(spacing: 0) {
             ForEach(store.books) { book in
-                NavigationLink {
-                    BookDetailView(bookID: book.id)
+                Button {
+                    openBook(book)
                 } label: {
                     HStack(spacing: 12) {
                         BookCoverView(
@@ -214,6 +223,15 @@ struct BookshelfView: View {
                 Divider()
             }
         }
+    }
+
+    /// 点书直接阅读：恢复上次章节与页码
+    private func openBook(_ book: Book) {
+        readingTarget = ReaderTarget(
+            bookID: book.id,
+            chapterIndex: book.lastReadChapterIndex,
+            pageIndex: book.lastReadPageIndex
+        )
     }
 
     private func bookMeta(_ book: Book) -> String {

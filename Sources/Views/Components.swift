@@ -43,7 +43,7 @@ extension ReaderTheme {
 
 // MARK: - 阅读背景（预设底色 + 可选自定义图片）
 
-/// 阅读页与设置预览共用的背景：先铺预设底色，
+/// 阅读页背景：先铺预设底色，
 /// 开了自定义背景时再把相册图片按设定不透明度叠上去，保证文字可读。
 struct ReaderBackgroundView: View {
     @EnvironmentObject private var store: LibraryStore
@@ -241,19 +241,6 @@ struct ReaderSettingsForm: View {
             } footer: {
                 Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
             }
-            Section("预览") {
-                ZStack(alignment: .topLeading) {
-                    ReaderBackgroundView()
-                    Text("山不在高，有仙则名。水不在深，有龙则灵。斯是陋室，惟吾德馨。")
-                        .font(.system(size: store.settings.fontSize))
-                        .lineSpacing(store.settings.lineSpacing)
-                        .foregroundColor(store.settings.theme.palette.foreground)
-                        .padding(12)
-                }
-                .frame(maxWidth: .infinity, minHeight: 110, alignment: .topLeading)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .listRowInsets(EdgeInsets())
-            }
         }
         .onChange(of: photoItem) { _, newItem in
             guard let newItem else { return }
@@ -275,35 +262,9 @@ struct ReaderSettingsForm: View {
         )
     }
 
-    /// 从相册读图：缩放后转 JPEG 存沙盒，避免原图过大占空间。
     private func loadBackgroundPhoto(_ item: PhotosPickerItem) async {
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else {
-                photoError = "这张图片读不出来，换一张试试。"
-                return
-            }
-            let processed = Self.resizedJPEGData(from: image, maxDimension: 1600) ?? data
-            store.setCustomBackground(data: processed)
-        } catch {
-            photoError = "选择图片失败：\(error.localizedDescription)"
-        }
+        photoError = await loadCustomBackgroundPhoto(item, store: store)
         photoItem = nil
-    }
-
-    private static func resizedJPEGData(from image: UIImage, maxDimension: CGFloat) -> Data? {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else {
-            return image.jpegData(compressionQuality: 0.85)
-        }
-        let scale = maxDimension / longest
-        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.85)
     }
 
     private var themeBinding: Binding<ReaderTheme> {
@@ -420,4 +381,405 @@ struct ReaderTarget: Identifiable {
     /// 章内起始页码（0 起），继续上次阅读时恢复到上次的页
     var pageIndex: Int = 0
     var id: String { "\(bookID.uuidString)-\(chapterIndex)-\(pageIndex)" }
+}
+
+// MARK: - 自定义背景相册加载（设置表单与阅读面板共用）
+
+/// 从相册读图：缩放后转 JPEG 存沙盒，避免原图过大占空间。
+/// 成功返回 nil，失败返回提示文案。
+@MainActor
+func loadCustomBackgroundPhoto(_ item: PhotosPickerItem, store: LibraryStore) async -> String? {
+    do {
+        guard let data = try await item.loadTransferable(type: Data.self),
+              let image = UIImage(data: data) else {
+            return "这张图片读不出来，换一张试试。"
+        }
+        let processed = resizedJPEGData(from: image, maxDimension: 1600) ?? data
+        store.setCustomBackground(data: processed)
+        return nil
+    } catch {
+        return "选择图片失败：\(error.localizedDescription)"
+    }
+}
+
+private func resizedJPEGData(from image: UIImage, maxDimension: CGFloat) -> Data? {
+    let size = image.size
+    let longest = max(size.width, size.height)
+    guard longest > maxDimension, longest > 0 else {
+        return image.jpegData(compressionQuality: 0.85)
+    }
+    let scale = maxDimension / longest
+    let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
+    let renderer = UIGraphicsImageRenderer(size: targetSize)
+    let resized = renderer.image { _ in
+        image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+    return resized.jpegData(compressionQuality: 0.85)
+}
+
+// MARK: - 阅读设置底部面板（香色风格）
+
+/// 点底栏「设置」弹出的底部面板：字号 A-/A+、背景色块、
+/// 「翻页 / 排版 / 更多」分区、亮度滑杆。深色半透明，
+/// 改动即时生效（与设置页表单共用同一份 store.settings）。
+struct ReaderSettingsPanel: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var tab: PanelTab = .page
+    @State private var brightness: Double = Double(UIScreen.main.brightness)
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var photoError: String? = nil
+
+    private enum PanelTab: CaseIterable {
+        case page, layout, more
+        var title: String {
+            switch self {
+            case .page: return "翻页"
+            case .layout: return "排版"
+            case .more: return "更多"
+            }
+        }
+    }
+
+    private let panelBackground = Color(white: 0.12).opacity(0.97)
+    private let boxBackground = Color(white: 0.26)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            fontRow
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+            panelDivider
+            backgroundRow
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            panelDivider
+            tabRow
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            panelDivider
+            ScrollView {
+                tabContent
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
+            .frame(height: 210)
+            panelDivider
+            brightnessRow
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+        }
+        .background(panelBackground)
+        .foregroundColor(.white)
+        .environment(\.colorScheme, .dark)
+        .onAppear {
+            brightness = Double(UIScreen.main.brightness)
+        }
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem else { return }
+            Task { @MainActor in
+                photoError = await loadCustomBackgroundPhoto(newItem, store: store)
+                photoItem = nil
+            }
+        }
+        .alert("提示", isPresented: photoErrorBinding) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(photoError ?? "")
+        }
+    }
+
+    private var panelDivider: some View {
+        Divider().background(Color.white.opacity(0.12))
+    }
+
+    private var photoErrorBinding: Binding<Bool> {
+        Binding(
+            get: { photoError != nil },
+            set: { if !$0 { photoError = nil } }
+        )
+    }
+
+    // MARK: 字号行
+
+    private var fontRow: some View {
+        HStack(spacing: 8) {
+            fontStepButton(title: "A-", delta: -1)
+            Text("\(Int(store.settings.fontSize))")
+                .font(.title3)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(boxBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            fontStepButton(title: "A+", delta: 1)
+        }
+    }
+
+    private func fontStepButton(title: String, delta: Double) -> some View {
+        let target = store.settings.fontSize + delta
+        return Button {
+            store.settings.fontSize = min(max(target, 14), 30)
+        } label: {
+            Text(title)
+                .font(.title3)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(boxBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(target < 14 || target > 30)
+        .opacity(target < 14 || target > 30 ? 0.4 : 1)
+    }
+
+    // MARK: 背景色块行
+
+    private var backgroundRow: some View {
+        HStack(spacing: 12) {
+            ForEach(ReaderTheme.allCases, id: \.self) { theme in
+                Button {
+                    store.settings.theme = theme
+                    // 选预设底色时关掉自定义图片，效果立即可见；
+                    // 图片数据保留，可在「更多」里重新打开。
+                    store.settings.useCustomBackground = false
+                } label: {
+                    swatch(
+                        fill: theme.palette.background,
+                        name: panelThemeName(theme),
+                        selected: store.settings.theme == theme
+                            && !store.settings.useCustomBackground
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                swatch(
+                    fill: boxBackground,
+                    name: "自定义",
+                    selected: store.settings.useCustomBackground
+                        && store.backgroundImageData != nil,
+                    icon: "photo"
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func panelThemeName(_ theme: ReaderTheme) -> String {
+        switch theme {
+        case .xuanzhi: return "推荐"
+        case .white: return "默认"
+        case .eyeCare: return "护眼"
+        case .night: return "夜间"
+        }
+    }
+
+    private func swatch(fill: Color, name: String, selected: Bool, icon: String? = nil) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(fill)
+                if let icon {
+                    Image(systemName: icon)
+                        .foregroundColor(.white.opacity(0.85))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(selected ? Color.accentColor : Color.white.opacity(0.15),
+                            lineWidth: selected ? 2.5 : 1)
+            )
+            Text(name)
+                .font(.caption)
+                .foregroundColor(selected ? .accentColor : .white.opacity(0.75))
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: 分区按钮行
+
+    private var tabRow: some View {
+        HStack(spacing: 8) {
+            ForEach(PanelTab.allCases, id: \.self) { item in
+                Button {
+                    tab = item
+                } label: {
+                    Text(item.title)
+                        .font(.body)
+                        .foregroundColor(tab == item ? .accentColor : .white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(tab == item ? Color(white: 0.34) : boxBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: 分区内容
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case .page:
+            pageTabContent
+        case .layout:
+            layoutTabContent
+        case .more:
+            moreTabContent
+        }
+    }
+
+    private var pageTabContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            labeledPicker(title: "翻页方式") {
+                Picker("翻页方式", selection: binding(\.pageMode)) {
+                    ForEach(ReaderPageMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            labeledPicker(title: "翻页动画") {
+                Picker("翻页动画", selection: binding(\.pageAnimation)) {
+                    ForEach(ReaderPageAnimation.allCases, id: \.self) { animation in
+                        Text(animation.displayName).tag(animation)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(store.settings.pageMode != .page)
+                .opacity(store.settings.pageMode != .page ? 0.4 : 1)
+            }
+            toggleRow(title: "阅读时屏幕常亮", isOn: binding(\.keepScreenOn))
+        }
+    }
+
+    private var layoutTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            labeledSlider(title: "行距", value: binding(\.lineSpacing), range: 2...20)
+            labeledSlider(title: "左右边距", value: binding(\.sideMargin), range: 8...48)
+            labeledSlider(title: "上边距", value: binding(\.topMargin), range: 0...60)
+            labeledSlider(title: "下边距", value: binding(\.bottomMargin), range: 0...60)
+            toggleRow(title: "显示底部页脚", isOn: binding(\.showFooter))
+            if store.settings.showFooter {
+                HStack {
+                    Text("页脚内容")
+                    Spacer()
+                    Picker("页脚内容", selection: binding(\.footerContent)) {
+                        ForEach(ReaderFooterContent.allCases, id: \.self) { content in
+                            Text(content.displayName).tag(content)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                labeledSlider(title: "页脚字号", value: binding(\.footerFontSize), range: 9...16)
+            }
+        }
+    }
+
+    private var moreTabContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            toggleRow(title: "启动后继续上次阅读", isOn: binding(\.resumeOnLaunch))
+            if store.backgroundImageData != nil {
+                toggleRow(title: "使用自定义背景图片", isOn: binding(\.useCustomBackground))
+                if store.settings.useCustomBackground {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("图片不透明度")
+                            Spacer()
+                            Text("\(Int(store.settings.backgroundImageOpacity * 100))%")
+                                .foregroundColor(.white.opacity(0.7))
+                        }
+                        Slider(value: binding(\.backgroundImageOpacity), in: 0.1...1.0, step: 0.05)
+                    }
+                }
+                Button(role: .destructive) {
+                    store.removeCustomBackground()
+                } label: {
+                    Label("移除自定义背景", systemImage: "trash")
+                }
+            } else {
+                Text("自定义背景：点上方「自定义」从相册选图。")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.7))
+            }
+        }
+    }
+
+    // MARK: 亮度行
+
+    private var brightnessRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sun.min")
+                .foregroundColor(.white.opacity(0.8))
+            Slider(value: brightnessBinding, in: 0.01...1.0)
+            Image(systemName: "sun.max")
+                .foregroundColor(.white.opacity(0.8))
+        }
+    }
+
+    private var brightnessBinding: Binding<Double> {
+        Binding(
+            get: { brightness },
+            set: {
+                brightness = $0
+                // 直接调系统屏幕亮度；退出阅读不恢复（与香色等阅读器一致，
+                // 系统亮度本身就是全局设置，用户可在控制中心调回）。
+                UIScreen.main.brightness = CGFloat($0)
+            }
+        )
+    }
+
+    // MARK: 小控件
+
+    private func labeledPicker<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.85))
+            content()
+        }
+    }
+
+    private func labeledSlider(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int(value.wrappedValue))")
+                    .foregroundColor(.white.opacity(0.7))
+            }
+            Slider(value: value, in: range, step: 1)
+        }
+    }
+
+    private func toggleRow(title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+        }
+    }
+
+    /// store.settings 字段的通用绑定，改动走 LibraryStore 自动落盘
+    private func binding<Value>(_ keyPath: WritableKeyPath<ReaderSettings, Value>) -> Binding<Value> {
+        Binding(
+            get: { store.settings[keyPath: keyPath] },
+            set: { store.settings[keyPath: keyPath] = $0 }
+        )
+    }
 }
