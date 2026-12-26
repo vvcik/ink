@@ -171,6 +171,9 @@ struct ReaderSettings: Codable, Sendable {
     var useCustomBackground: Bool = false
     /// 自定义背景图片不透明度（叠在预设底色之上，越低文字越清晰）
     var backgroundImageOpacity: Double = 0.4
+    /// 是否在阅读页左上角显示当前章节名小字（工具栏收起时显示，
+    /// 与底部页脚的章节名互不影响）。默认开。
+    var showChapterHeader: Bool = true
     /// 是否显示阅读页底部页脚（章节名/页码小字）。隐藏时正文可用高度增加。
     var showFooter: Bool = true
     /// 页脚显示内容组合
@@ -203,6 +206,7 @@ struct ReaderSettings: Codable, Sendable {
         keepScreenOn = try container.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? true
         useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
         backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
+        showChapterHeader = try container.decodeIfPresent(Bool.self, forKey: .showChapterHeader) ?? true
         showFooter = try container.decodeIfPresent(Bool.self, forKey: .showFooter) ?? true
         footerContent = try container.decodeIfPresent(ReaderFooterContent.self, forKey: .footerContent) ?? .chapterAndProgress
         footerFontSize = try container.decodeIfPresent(Double.self, forKey: .footerFontSize) ?? 11
@@ -215,6 +219,7 @@ struct ReaderSettings: Codable, Sendable {
         case theme, fontFamily, fontSize, lineSpacing, pageMode, pageAnimation
         case resumeOnLaunch
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
+        case showChapterHeader
         case showFooter, footerContent, footerFontSize
         case sideMargin, topMargin, bottomMargin
     }

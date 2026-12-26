@@ -204,6 +204,7 @@ struct ReaderSettingsForm: View {
                 Text("边距是正文四周的留白，调小一页能多装几行。修改后立即重新分页，阅读位置保持不变。")
             }
             Section {
+                Toggle("显示章节名（左上角）", isOn: showChapterHeaderBinding)
                 Toggle("显示底部页脚", isOn: showFooterBinding)
                 if store.settings.showFooter {
                     Picker("页脚内容", selection: footerContentBinding) {
@@ -217,9 +218,9 @@ struct ReaderSettingsForm: View {
                     }
                 }
             } header: {
-                Text("底部页脚")
+                Text("章节名与页脚")
             } footer: {
-                Text("页脚是阅读页底部显示章节名与页码的小字；隐藏后正文可用高度增加。")
+                Text("章节名显示在阅读页左上角，页脚是底部显示章节名与页码的小字，两者互不影响；隐藏页脚后正文可用高度增加。")
             }
             Section("背景") {
                 Picker("背景", selection: themeBinding) {
@@ -356,6 +357,13 @@ struct ReaderSettingsForm: View {
         Binding(
             get: { store.settings.pageAnimation },
             set: { store.settings.pageAnimation = $0 }
+        )
+    }
+
+    private var showChapterHeaderBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.showChapterHeader },
+            set: { store.settings.showChapterHeader = $0 }
         )
     }
 
@@ -827,6 +835,7 @@ struct ReaderSettingsPanel: View {
             labeledSlider(title: "左右边距", value: binding(\.sideMargin), range: 8...48)
             labeledSlider(title: "上边距", value: binding(\.topMargin), range: 0...60)
             labeledSlider(title: "下边距", value: binding(\.bottomMargin), range: 0...60)
+            toggleRow(title: "显示章节名（左上角）", isOn: binding(\.showChapterHeader))
             toggleRow(title: "显示底部页脚", isOn: binding(\.showFooter))
             if store.settings.showFooter {
                 HStack {

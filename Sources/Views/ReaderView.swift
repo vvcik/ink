@@ -88,6 +88,12 @@ struct ReaderView: View {
                     scrollContent(geo: geo)
                 }
 
+                // 左上角当前章节名：工具栏显示时顶栏已有书名，
+                // 章节名隐藏避免重叠；收起工具栏时常驻显示。
+                if !showBars && !chapters.isEmpty && store.settings.showChapterHeader {
+                    chapterHeaderBar(geo: geo)
+                }
+
                 if !showBars && !chapters.isEmpty && store.settings.showFooter {
                     footerBar(geo: geo)
                 }
@@ -133,6 +139,10 @@ struct ReaderView: View {
                 store.settings.fontFamily.ensureDownloaded()
             }
             .onChange(of: geo.size) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            // 左上角章节名显隐可能改变正文顶部预留，需重算尺寸并重新分页
+            .onChange(of: store.settings.showChapterHeader) { _, _ in
                 updateContentSize(geo: geo)
             }
             // 页脚显隐/字号改变正文可用高度，需重算尺寸并重新分页
@@ -396,6 +406,43 @@ struct ReaderView: View {
     /// 页脚文字高度（按设定字号估算），用于计算正文可用高度
     private var footerHeight: CGFloat {
         ceil(CGFloat(store.settings.footerFontSize) * 1.35)
+    }
+
+    /// 左上角章节名字号，与页脚共用同一字号设置
+    private var chapterHeaderFontSize: CGFloat {
+        min(max(CGFloat(store.settings.footerFontSize), 9), 16)
+    }
+
+    /// 左上角章节名文字高度（按字号估算），用于顶部预留计算
+    private var chapterHeaderHeight: CGFloat {
+        ceil(chapterHeaderFontSize * 1.35)
+    }
+
+    /// 左上角章节名距屏幕顶部的距离：优先放在顶部安全区
+    /// （状态栏/刘海旁的空白）里，不占正文空间；
+    /// 安全区太小时贴近屏幕顶边，由 topTextInset 兜底预留。
+    private func chapterHeaderTopPadding(geo: GeometryProxy) -> CGFloat {
+        max(effectiveTopInset(geo: geo) - chapterHeaderHeight - 10, 6)
+    }
+
+    /// 工具栏隐藏时左上角的当前章节名小字，单行截断。
+    /// 翻页/滚动/仿真共用同一覆盖层；currentChapter 随
+    /// chapterIndex 更新，滚动跨章时自动跟随。
+    private func chapterHeaderBar(geo: GeometryProxy) -> some View {
+        VStack {
+            HStack(spacing: 12) {
+                Text(currentChapter?.title ?? "")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: chapterHeaderFontSize))
+            .foregroundColor(palette.secondary.opacity(0.85))
+            .padding(.horizontal, sideMargin)
+            .padding(.top, chapterHeaderTopPadding(geo: geo))
+            Spacer()
+        }
+        .allowsHitTesting(false)
     }
 
     /// 工具栏隐藏时底部的小字进度条，显示内容由设置决定
@@ -890,7 +937,13 @@ struct ReaderView: View {
     // MARK: - 分页与尺寸
 
     private func topTextInset(geo: GeometryProxy) -> CGFloat {
-        max(effectiveTopInset(geo: geo), 16) + topMargin
+        let base = max(effectiveTopInset(geo: geo), 16) + topMargin
+        guard store.settings.showChapterHeader else { return base }
+        // 左上角章节名一般落在顶部安全区的空白里、不占正文；
+        // 只有上边距调得很小、安全区也小时才额外预留，
+        // 保证章节名不压住正文第一行。
+        let headerBottom = chapterHeaderTopPadding(geo: geo) + chapterHeaderHeight + 4
+        return max(base, headerBottom)
     }
 
     /// 正文底部预留：显示页脚时 = 页脚位置 + 页脚高度 + 下边距，
