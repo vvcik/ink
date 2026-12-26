@@ -417,51 +417,28 @@ private func resizedJPEGData(from image: UIImage, maxDimension: CGFloat) -> Data
     return resized.jpegData(compressionQuality: 0.85)
 }
 
-// MARK: - 阅读设置底部面板（香色风格）
+// MARK: - 阅读底栏面板（香色风格）
 
-/// 点底栏「设置」弹出的底部面板：上部是「翻页 / 排版 / 更多」分区，
-/// 下部常驻字号 A-/A+、背景色块、亮度滑杆三组（不随分区切换消失）。
+/// 面板共用深色底与控件盒底色
+private let readerPanelBackground = Color(white: 0.12).opacity(0.97)
+private let readerPanelBoxBackground = Color(white: 0.26)
+
+/// 点底栏「颜色」弹出的面板：字体大小、背景色块、亮度调节三组。
 /// 深色半透明，改动即时生效（与设置页表单共用同一份 store.settings）。
-struct ReaderSettingsPanel: View {
+struct ReaderColorPanel: View {
     @EnvironmentObject private var store: LibraryStore
-    @State private var tab: PanelTab = .page
     @State private var brightness: Double = Double(UIScreen.main.brightness)
     @State private var photoItem: PhotosPickerItem? = nil
     @State private var photoError: String? = nil
 
-    private enum PanelTab: CaseIterable {
-        case page, layout, more
-        var title: String {
-            switch self {
-            case .page: return "翻页"
-            case .layout: return "排版"
-            case .more: return "更多"
-            }
-        }
-    }
-
-    private let panelBackground = Color(white: 0.12).opacity(0.97)
-    private let boxBackground = Color(white: 0.26)
+    private var boxBackground: Color { readerPanelBoxBackground }
 
     var body: some View {
         VStack(spacing: 0) {
-            // 上部：分区按钮 + 分区内容（可滚动，高度收紧避免占满大半屏）
-            tabRow
+            fontRow
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 10)
-            panelDivider
-            ScrollView {
-                tabContent
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-            }
-            .frame(height: 150)
-            panelDivider
-            // 下部常驻三组：字号 / 背景 / 亮度，不随分区切换消失
-            fontRow
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
             panelDivider
             backgroundRow
                 .padding(.horizontal, 16)
@@ -472,7 +449,7 @@ struct ReaderSettingsPanel: View {
                 .padding(.top, 8)
                 .padding(.bottom, 4)
         }
-        .background(panelBackground)
+        .background(readerPanelBackground)
         .foregroundColor(.white)
         .environment(\.colorScheme, .dark)
         .onAppear {
@@ -601,6 +578,69 @@ struct ReaderSettingsPanel: View {
         .contentShape(Rectangle())
     }
 
+    // MARK: 亮度行
+
+    private var brightnessRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sun.min")
+                .foregroundColor(.white.opacity(0.8))
+            Slider(value: brightnessBinding, in: 0.01...1.0)
+            Image(systemName: "sun.max")
+                .foregroundColor(.white.opacity(0.8))
+        }
+    }
+
+    private var brightnessBinding: Binding<Double> {
+        Binding(
+            get: { brightness },
+            set: {
+                brightness = $0
+                // 直接调系统屏幕亮度；退出阅读不恢复（与香色等阅读器一致，
+                // 系统亮度本身就是全局设置，用户可在控制中心调回）。
+                UIScreen.main.brightness = CGFloat($0)
+            }
+        )
+    }
+}
+
+/// 点底栏「设置」弹出的面板：只含「翻页 / 排版 / 更多」分区及其内容，
+/// 字号/背景/亮度在「颜色」面板里。改动即时生效。
+struct ReaderSettingsPanel: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var tab: PanelTab = .page
+
+    private enum PanelTab: CaseIterable {
+        case page, layout, more
+        var title: String {
+            switch self {
+            case .page: return "翻页"
+            case .layout: return "排版"
+            case .more: return "更多"
+            }
+        }
+    }
+
+    private var boxBackground: Color { readerPanelBoxBackground }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            tabRow
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+            Divider().background(Color.white.opacity(0.12))
+            ScrollView {
+                tabContent
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+            .frame(height: 150)
+        }
+        .background(readerPanelBackground)
+        .foregroundColor(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
     // MARK: 分区按钮行
 
     private var tabRow: some View {
@@ -707,35 +747,11 @@ struct ReaderSettingsPanel: View {
                     Label("移除自定义背景", systemImage: "trash")
                 }
             } else {
-                Text("自定义背景：点下方「自定义」从相册选图。")
+                Text("自定义背景：点底栏「颜色」里的「自定义」从相册选图。")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.7))
             }
         }
-    }
-
-    // MARK: 亮度行
-
-    private var brightnessRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "sun.min")
-                .foregroundColor(.white.opacity(0.8))
-            Slider(value: brightnessBinding, in: 0.01...1.0)
-            Image(systemName: "sun.max")
-                .foregroundColor(.white.opacity(0.8))
-        }
-    }
-
-    private var brightnessBinding: Binding<Double> {
-        Binding(
-            get: { brightness },
-            set: {
-                brightness = $0
-                // 直接调系统屏幕亮度；退出阅读不恢复（与香色等阅读器一致，
-                // 系统亮度本身就是全局设置，用户可在控制中心调回）。
-                UIScreen.main.brightness = CGFloat($0)
-            }
-        )
     }
 
     // MARK: 小控件

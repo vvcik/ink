@@ -19,8 +19,12 @@ struct ReaderView: View {
     @State private var showingTOC = false
     /// 目录弹层当前页签：false=目录，true=书签列表
     @State private var tocShowsBookmarks = false
-    /// 底部设置面板（香色风格）是否展开
-    @State private var showingSettings = false
+    /// 底栏展开的面板：颜色（字号/背景/亮度）或设置（翻页/排版/更多），互斥
+    @State private var activePanel: BottomPanel = .none
+
+    private enum BottomPanel {
+        case none, color, settings
+    }
     /// 底栏章节进度滑杆：拖动中的目标章节（松手才跳转）
     @State private var sliderChapter: Double = 0
     @State private var isDraggingChapterSlider = false
@@ -92,14 +96,17 @@ struct ReaderView: View {
                     VStack(spacing: 0) {
                         headerBar(geo: geo)
                         Spacer()
-                        if showingSettings {
-                            ReaderSettingsPanel()
-                                .padding(.bottom, effectiveBottomInset(geo: geo))
-                                .background(Color(white: 0.12).opacity(0.97))
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                        } else {
-                            bottomBar(geo: geo)
+                        if activePanel != .none {
+                            Group {
+                                if activePanel == .color {
+                                    ReaderColorPanel()
+                                } else {
+                                    ReaderSettingsPanel()
+                                }
+                            }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
+                        bottomBar(geo: geo)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .transition(.opacity)
@@ -143,7 +150,7 @@ struct ReaderView: View {
         .ignoresSafeArea()
         .statusBarHidden(!showBars)
         .animation(.easeInOut(duration: 0.2), value: showBars)
-        .animation(.easeInOut(duration: 0.25), value: showingSettings)
+        .animation(.easeInOut(duration: 0.25), value: activePanel)
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -171,7 +178,7 @@ struct ReaderView: View {
         }
         .onChange(of: store.settings.keepScreenOn) { _, _ in applyKeepScreenOn() }
         .onChange(of: showBars) { _, visible in
-            if !visible { showingSettings = false }
+            if !visible { activePanel = .none }
         }
         .sheet(isPresented: $showingTOC) { tocSheet }
 
@@ -251,7 +258,9 @@ struct ReaderView: View {
 
     /// 底栏（香色风格深色两行）：
     /// 第一行 上一章 | 章节进度滑杆 | 下一章（拖动显示目标章节名，松手跳转）；
-    /// 第二行 目录 / 设置（展开底部设置面板）两项等宽按钮；
+    /// 第二行 目录 / 颜色 / 设置 三项等宽按钮：
+    /// 「颜色」展开字号/背景/亮度面板，「设置」展开翻页/排版/更多面板，
+    /// 两面板互斥、再点一次收起；面板展开时底栏保留、只隐藏滑杆行。
     /// 书签列表在目录弹层的「书签」页签里。
     private func bottomBar(geo: GeometryProxy) -> some View {
         VStack(spacing: 0) {
@@ -266,6 +275,7 @@ struct ReaderView: View {
                     .clipShape(Capsule())
                     .padding(.bottom, 8)
             }
+            if activePanel == .none {
             HStack(spacing: 12) {
                 chapterStepButton(title: "上一章", disabled: chapterIndex <= 0) {
                     jumpToChapter(chapterIndex - 1)
@@ -292,13 +302,18 @@ struct ReaderView: View {
             .padding(.top, 12)
             .padding(.bottom, 4)
             Divider().background(Color.white.opacity(0.12))
+            }
             HStack(spacing: 0) {
                 barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
+                    activePanel = .none
                     tocShowsBookmarks = false
                     showingTOC = true
                 }
-                barButton(title: "设置", icon: "textformat.size", disabled: false) {
-                    showingSettings = true
+                barButton(title: "颜色", icon: "paintpalette", disabled: false) {
+                    activePanel = activePanel == .color ? .none : .color
+                }
+                barButton(title: "设置", icon: "gearshape", disabled: false) {
+                    activePanel = activePanel == .settings ? .none : .settings
                 }
             }
             .padding(.top, 6)
@@ -553,8 +568,8 @@ struct ReaderView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if showingSettings {
-                            showingSettings = false
+                        if activePanel != .none {
+                            activePanel = .none
                         } else {
                             showBars = false
                         }
@@ -581,9 +596,9 @@ struct ReaderView: View {
     }
 
     private func handleTap(x: CGFloat, width: CGFloat) {
-        if showingSettings {
-            // 设置面板展开时，点面板外先收起面板（工具栏保持显示）
-            showingSettings = false
+        if activePanel != .none {
+            // 面板展开时，点面板外先收起面板（工具栏保持显示）
+            activePanel = .none
             return
         }
         if showBars {
@@ -769,8 +784,8 @@ struct ReaderView: View {
             .simultaneousGesture(
                 SpatialTapGesture()
                     .onEnded { value in
-                        if showingSettings {
-                            showingSettings = false
+                        if activePanel != .none {
+                            activePanel = .none
                             return
                         }
                         // 滚动模式只用中间区域切换工具栏
