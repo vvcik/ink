@@ -79,6 +79,23 @@ enum ReaderPageMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 阅读页底部页脚显示内容
+enum ReaderFooterContent: String, Codable, CaseIterable, Sendable {
+    case chapterAndProgress  // 章节名 + 页码/进度
+    case progressOnly        // 仅页码/进度
+    case chapterOnly         // 仅章节名
+    case percentOnly         // 仅全书进度百分比
+
+    var displayName: String {
+        switch self {
+        case .chapterAndProgress: return "章节名+页码"
+        case .progressOnly: return "仅页码"
+        case .chapterOnly: return "仅章节名"
+        case .percentOnly: return "进度百分比"
+        }
+    }
+}
+
 struct ReaderSettings: Codable, Sendable {
     var theme: ReaderTheme = .xuanzhi
     var fontSize: Double = 19
@@ -92,6 +109,19 @@ struct ReaderSettings: Codable, Sendable {
     var useCustomBackground: Bool = false
     /// 自定义背景图片不透明度（叠在预设底色之上，越低文字越清晰）
     var backgroundImageOpacity: Double = 0.4
+    /// 是否显示阅读页底部页脚（章节名/页码小字）。隐藏时正文可用高度增加。
+    var showFooter: Bool = true
+    /// 页脚显示内容组合
+    var footerContent: ReaderFooterContent = .chapterAndProgress
+    /// 页脚字号
+    var footerFontSize: Double = 11
+    /// 正文左右边距（每侧），分页宽度 = 屏宽 − 左右边距×2
+    var sideMargin: Double = 20
+    /// 正文上边距：顶部安全区之外再留的空白
+    var topMargin: Double = 8
+    /// 正文下边距：正文底部到页脚（或屏幕底）之间的额外留白，
+    /// 页脚显示/隐藏时都叠加到正文底部预留上
+    var bottomMargin: Double = 4
 
     init() {}
 
@@ -106,10 +136,18 @@ struct ReaderSettings: Codable, Sendable {
         keepScreenOn = try container.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? true
         useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
         backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
+        showFooter = try container.decodeIfPresent(Bool.self, forKey: .showFooter) ?? true
+        footerContent = try container.decodeIfPresent(ReaderFooterContent.self, forKey: .footerContent) ?? .chapterAndProgress
+        footerFontSize = try container.decodeIfPresent(Double.self, forKey: .footerFontSize) ?? 11
+        sideMargin = try container.decodeIfPresent(Double.self, forKey: .sideMargin) ?? 20
+        topMargin = try container.decodeIfPresent(Double.self, forKey: .topMargin) ?? 8
+        bottomMargin = try container.decodeIfPresent(Double.self, forKey: .bottomMargin) ?? 4
     }
 
     private enum CodingKeys: String, CodingKey {
         case theme, fontSize, lineSpacing, pageMode
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
+        case showFooter, footerContent, footerFontSize
+        case sideMargin, topMargin, bottomMargin
     }
 }

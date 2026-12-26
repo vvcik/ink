@@ -173,6 +173,42 @@ struct ReaderSettingsForm: View {
                 Slider(value: lineSpacingBinding, in: 2...20, step: 1)
             }
             Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("左右边距 \(Int(store.settings.sideMargin))")
+                    Slider(value: sideMarginBinding, in: 8...48, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("上边距 \(Int(store.settings.topMargin))")
+                    Slider(value: topMarginBinding, in: 0...60, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("下边距 \(Int(store.settings.bottomMargin))")
+                    Slider(value: bottomMarginBinding, in: 0...60, step: 1)
+                }
+            } header: {
+                Text("边距")
+            } footer: {
+                Text("边距是正文四周的留白，调小一页能多装几行。修改后立即重新分页，阅读位置保持不变。")
+            }
+            Section {
+                Toggle("显示底部页脚", isOn: showFooterBinding)
+                if store.settings.showFooter {
+                    Picker("页脚内容", selection: footerContentBinding) {
+                        ForEach(ReaderFooterContent.allCases, id: \.self) { content in
+                            Text(content.displayName).tag(content)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("页脚字号 \(Int(store.settings.footerFontSize))")
+                        Slider(value: footerFontSizeBinding, in: 9...16, step: 1)
+                    }
+                }
+            } header: {
+                Text("底部页脚")
+            } footer: {
+                Text("页脚是阅读页底部显示章节名与页码的小字；隐藏后正文可用高度增加。")
+            }
+            Section {
                 Toggle("阅读时屏幕常亮", isOn: keepScreenOnBinding)
             } footer: {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
@@ -270,6 +306,27 @@ struct ReaderSettingsForm: View {
         )
     }
 
+    private var showFooterBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.showFooter },
+            set: { store.settings.showFooter = $0 }
+        )
+    }
+
+    private var footerContentBinding: Binding<ReaderFooterContent> {
+        Binding(
+            get: { store.settings.footerContent },
+            set: { store.settings.footerContent = $0 }
+        )
+    }
+
+    private var footerFontSizeBinding: Binding<Double> {
+        Binding(
+            get: { store.settings.footerFontSize },
+            set: { store.settings.footerFontSize = $0 }
+        )
+    }
+
     private var keepScreenOnBinding: Binding<Bool> {
         Binding(
             get: { store.settings.keepScreenOn },
@@ -288,6 +345,27 @@ struct ReaderSettingsForm: View {
         Binding(
             get: { store.settings.lineSpacing },
             set: { store.settings.lineSpacing = $0 }
+        )
+    }
+
+    private var sideMarginBinding: Binding<Double> {
+        Binding(
+            get: { store.settings.sideMargin },
+            set: { store.settings.sideMargin = $0 }
+        )
+    }
+
+    private var topMarginBinding: Binding<Double> {
+        Binding(
+            get: { store.settings.topMargin },
+            set: { store.settings.topMargin = $0 }
+        )
+    }
+
+    private var bottomMarginBinding: Binding<Double> {
+        Binding(
+            get: { store.settings.bottomMargin },
+            set: { store.settings.bottomMargin = $0 }
         )
     }
 }

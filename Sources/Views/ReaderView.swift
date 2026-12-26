@@ -54,7 +54,7 @@ struct ReaderView: View {
                     scrollContent(geo: geo)
                 }
 
-                if !showBars && !chapters.isEmpty {
+                if !showBars && !chapters.isEmpty && store.settings.showFooter {
                     footerBar(geo: geo)
                 }
 
@@ -77,6 +77,23 @@ struct ReaderView: View {
                 updateContentSize(geo: geo)
             }
             .onChange(of: geo.size) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            // 页脚显隐/字号改变正文可用高度，需重算尺寸并重新分页
+            .onChange(of: store.settings.showFooter) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            .onChange(of: store.settings.footerFontSize) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            // 边距改变正文可用宽高，需重算尺寸并重新分页（保持阅读位置）
+            .onChange(of: store.settings.sideMargin) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            .onChange(of: store.settings.topMargin) { _, _ in
+                updateContentSize(geo: geo)
+            }
+            .onChange(of: store.settings.bottomMargin) { _, _ in
                 updateContentSize(geo: geo)
             }
         }
@@ -127,6 +144,23 @@ struct ReaderView: View {
 
     private func effectiveBottomInset(geo: GeometryProxy) -> CGFloat {
         max(geo.safeAreaInsets.bottom, windowSafeAreaInsets.bottom)
+    }
+
+    // MARK: - 边距（设置可调，分页与渲染共用同一组参数）
+
+    /// 正文左右边距（每侧），夹在滑杆范围内防止异常存档值
+    private var sideMargin: CGFloat {
+        min(max(CGFloat(store.settings.sideMargin), 8), 48)
+    }
+
+    /// 正文上边距：顶部安全区之外再留的空白
+    private var topMargin: CGFloat {
+        min(max(CGFloat(store.settings.topMargin), 0), 60)
+    }
+
+    /// 正文下边距：正文底部到页脚/屏幕底的额外留白
+    private var bottomMargin: CGFloat {
+        min(max(CGFloat(store.settings.bottomMargin), 0), 60)
     }
 
     // MARK: - 全屏工具栏
@@ -222,21 +256,47 @@ struct ReaderView: View {
         .opacity(disabled ? 0.35 : 1)
     }
 
-    /// 工具栏隐藏时底部的小字进度条
+    /// 页脚距屏幕底部的距离：贴近底部安全区，
+    /// 只留够避开 Home 指示条的距离，减小正文下方空白。
+    private func footerBottomPadding(geo: GeometryProxy) -> CGFloat {
+        max(effectiveBottomInset(geo: geo) - 16, 4)
+    }
+
+    /// 页脚文字高度（按设定字号估算），用于计算正文可用高度
+    private var footerHeight: CGFloat {
+        ceil(CGFloat(store.settings.footerFontSize) * 1.35)
+    }
+
+    /// 工具栏隐藏时底部的小字进度条，显示内容由设置决定
     private func footerBar(geo: GeometryProxy) -> some View {
         VStack {
             Spacer()
             HStack(spacing: 12) {
-                Text(currentChapter?.title ?? "")
-                    .lineLimit(1)
-                Spacer()
-                Text(footerProgressText)
-                    .fixedSize()
+                switch store.settings.footerContent {
+                case .chapterAndProgress:
+                    Text(currentChapter?.title ?? "")
+                        .lineLimit(1)
+                    Spacer()
+                    Text(footerProgressText)
+                        .fixedSize()
+                case .chapterOnly:
+                    Text(currentChapter?.title ?? "")
+                        .lineLimit(1)
+                    Spacer()
+                case .progressOnly:
+                    Spacer()
+                    Text(footerProgressText)
+                        .fixedSize()
+                case .percentOnly:
+                    Spacer()
+                    Text(footerPercentText)
+                        .fixedSize()
+                }
             }
-            .font(.caption2)
+            .font(.system(size: store.settings.footerFontSize))
             .foregroundColor(palette.secondary)
-            .padding(.horizontal, 20)
-            .padding(.bottom, max(effectiveBottomInset(geo: geo), 10))
+            .padding(.horizontal, sideMargin)
+            .padding(.bottom, footerBottomPadding(geo: geo))
         }
         .allowsHitTesting(false)
     }
@@ -248,6 +308,12 @@ struct ReaderView: View {
         }
         let percent = Int((Double(chapterIndex + 1) / Double(chapters.count) * 100).rounded())
         return "第 \(chapterIndex + 1)/\(chapters.count) 章 · \(percent)%"
+    }
+
+    private var footerPercentText: String {
+        guard !chapters.isEmpty else { return "" }
+        let percent = Int((Double(chapterIndex + 1) / Double(chapters.count) * 100).rounded())
+        return "\(percent)%"
     }
 
     private var emptyState: some View {
@@ -276,7 +342,7 @@ struct ReaderView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, sideMargin)
         .padding(.top, topTextInset(geo: geo))
         .contentShape(Rectangle())
         .gesture(
@@ -349,9 +415,9 @@ struct ReaderView: View {
                     .foregroundColor(palette.foreground)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sideMargin)
             .padding(.top, topTextInset(geo: geo) + 8)
-            .padding(.bottom, bottomTextInset(geo: geo) + 24)
+            .padding(.bottom, bottomTextInset(geo: geo) + 8)
         }
         .id(chapterIndex)
         .simultaneousGesture(
@@ -371,19 +437,26 @@ struct ReaderView: View {
     // MARK: - 分页与尺寸
 
     private func topTextInset(geo: GeometryProxy) -> CGFloat {
-        max(effectiveTopInset(geo: geo), 16) + 8
+        max(effectiveTopInset(geo: geo), 16) + topMargin
     }
 
+    /// 正文底部预留：显示页脚时 = 页脚位置 + 页脚高度 + 下边距，
+    /// 不再额外留大块空白，一页能多装约一行；
+    /// 隐藏页脚时只留避开 Home 指示条的距离再加下边距，
+    /// 正文可用高度相应增加。下边距默认 4，与原固定间隔一致。
     private func bottomTextInset(geo: GeometryProxy) -> CGFloat {
-        max(effectiveBottomInset(geo: geo), 10) + 30
+        if store.settings.showFooter {
+            return footerBottomPadding(geo: geo) + footerHeight + bottomMargin
+        }
+        return max(effectiveBottomInset(geo: geo) - 18, 6) + bottomMargin
     }
 
     private func updateContentSize(geo: GeometryProxy) {
-        let width = geo.size.width - 40
+        let width = geo.size.width - sideMargin * 2
         let height = geo.size.height - topTextInset(geo: geo) - bottomTextInset(geo: geo)
         let newSize = CGSize(width: max(width, 0), height: max(height, 0))
-        guard abs(newSize.width - contentSize.width) > 1
-            || abs(newSize.height - contentSize.height) > 1 else { return }
+        guard abs(newSize.width - contentSize.width) > 0.5
+            || abs(newSize.height - contentSize.height) > 0.5 else { return }
         contentSize = newSize
         repaginatePreservingPosition()
     }
