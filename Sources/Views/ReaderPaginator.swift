@@ -126,19 +126,50 @@ struct ReaderPageTextView: UIViewRepresentable {
     var text: NSAttributedString
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView()
+        let textView = PageTextView()
         textView.isEditable = false
         textView.isSelectable = false
         textView.isScrollEnabled = false
         textView.backgroundColor = .clear
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
+        textView.textContainer.widthTracksTextView = true
         textView.showsVerticalScrollIndicator = false
         textView.showsHorizontalScrollIndicator = false
+        textView.clipsToBounds = true
+        // 尺寸完全由 SwiftUI 的 frame 决定，不让文本的固有尺寸撑大/缩小视图
+        textView.setContentHuggingPriority(.required, for: .horizontal)
+        textView.setContentHuggingPriority(.required, for: .vertical)
+        textView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        textView.setContentCompressionResistancePriority(.required, for: .vertical)
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
         textView.attributedText = text
+        textView.setNeedsLayout()
+    }
+
+    /// 关键：默认实现返回 UITextView 的 intrinsicContentSize，
+    /// 那是按未定宽的 textContainer 算出的「宽而矮」尺寸，
+    /// 会盖过 SwiftUI frame，导致行宽溢出屏幕、一页只有几行。
+    /// 这里明确采用 SwiftUI 提议的尺寸（即分页用的 contentSize）。
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UITextView,
+        context: Context
+    ) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 480))
+    }
+}
+
+/// 保证 textContainer 宽度始终等于视图宽度，换行位置与分页一致。
+private final class PageTextView: UITextView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let target = CGSize(width: bounds.width, height: .greatestFiniteMagnitude)
+        if abs(textContainer.size.width - target.width) > 0.5 {
+            textContainer.size = target
+        }
     }
 }

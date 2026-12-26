@@ -112,6 +112,23 @@ struct ReaderView: View {
         }
     }
 
+    // MARK: - 安全区
+    // 全屏 + 状态栏隐藏时 geo.safeAreaInsets 可能为 0，
+    // 导致顶栏压住状态栏时间。改取 key window 的真实安全区兜底。
+    private var windowSafeAreaInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first?.safeAreaInsets ?? .zero
+    }
+
+    private func effectiveTopInset(geo: GeometryProxy) -> CGFloat {
+        max(geo.safeAreaInsets.top, windowSafeAreaInsets.top)
+    }
+
+    private func effectiveBottomInset(geo: GeometryProxy) -> CGFloat {
+        max(geo.safeAreaInsets.bottom, windowSafeAreaInsets.bottom)
+    }
+
     // MARK: - 全屏工具栏
 
     private func headerBar(geo: GeometryProxy) -> some View {
@@ -140,7 +157,7 @@ struct ReaderView: View {
         }
         .foregroundColor(palette.foreground)
         .padding(.horizontal, 12)
-        .padding(.top, max(geo.safeAreaInsets.top, 12) + 6)
+        .padding(.top, max(effectiveTopInset(geo: geo), 12) + 6)
         .padding(.bottom, 10)
         .background(palette.background.opacity(0.96))
         .overlay(alignment: .bottom) {
@@ -180,7 +197,7 @@ struct ReaderView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
-        .padding(.bottom, max(geo.safeAreaInsets.bottom, 10) + 6)
+        .padding(.bottom, max(effectiveBottomInset(geo: geo), 10) + 6)
         .background(palette.background.opacity(0.96))
         .overlay(alignment: .top) {
             Divider().opacity(0.4)
@@ -219,7 +236,7 @@ struct ReaderView: View {
             .font(.caption2)
             .foregroundColor(palette.secondary)
             .padding(.horizontal, 20)
-            .padding(.bottom, max(geo.safeAreaInsets.bottom, 10))
+            .padding(.bottom, max(effectiveBottomInset(geo: geo), 10))
         }
         .allowsHitTesting(false)
     }
@@ -258,7 +275,8 @@ struct ReaderView: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 20)
         .padding(.top, topTextInset(geo: geo))
         .contentShape(Rectangle())
         .gesture(
@@ -353,11 +371,11 @@ struct ReaderView: View {
     // MARK: - 分页与尺寸
 
     private func topTextInset(geo: GeometryProxy) -> CGFloat {
-        max(geo.safeAreaInsets.top, 16) + 8
+        max(effectiveTopInset(geo: geo), 16) + 8
     }
 
     private func bottomTextInset(geo: GeometryProxy) -> CGFloat {
-        max(geo.safeAreaInsets.bottom, 10) + 30
+        max(effectiveBottomInset(geo: geo), 10) + 30
     }
 
     private func updateContentSize(geo: GeometryProxy) {
