@@ -19,6 +19,7 @@ enum ReaderPaginator {
     static func paginate(
         chapterTitle: String,
         content: String,
+        fontFamily: ReaderFontFamily = .system,
         fontSize: Double,
         lineSpacing: Double,
         foreground: UIColor,
@@ -28,6 +29,7 @@ enum ReaderPaginator {
         let fullText = attributedChapterText(
             title: chapterTitle,
             content: content,
+            fontFamily: fontFamily,
             fontSize: fontSize,
             lineSpacing: lineSpacing,
             foreground: foreground
@@ -76,6 +78,7 @@ enum ReaderPaginator {
     static func attributedChapterText(
         title: String,
         content: String,
+        fontFamily: ReaderFontFamily = .system,
         fontSize: Double,
         lineSpacing: Double,
         foreground: UIColor
@@ -88,7 +91,7 @@ enum ReaderPaginator {
         result.append(NSAttributedString(
             string: title + "\n",
             attributes: [
-                .font: UIFont.systemFont(ofSize: CGFloat(fontSize) + 4, weight: .bold),
+                .font: fontFamily.uiFont(size: CGFloat(fontSize) + 4, weight: .bold),
                 .foregroundColor: foreground,
                 .paragraphStyle: titleStyle
             ]
@@ -101,7 +104,7 @@ enum ReaderPaginator {
         result.append(NSAttributedString(
             string: indentedText(content),
             attributes: [
-                .font: UIFont.systemFont(ofSize: CGFloat(fontSize)),
+                .font: fontFamily.uiFont(size: CGFloat(fontSize)),
                 .foregroundColor: foreground,
                 .paragraphStyle: bodyStyle
             ]

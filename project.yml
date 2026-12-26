@@ -25,6 +25,7 @@ targets:
       - Sources/Views/BookshelfView.swift
       - Sources/Views/ReaderView.swift
       - Sources/Views/ReaderPaginator.swift
+      - Sources/Views/ReaderFont.swift
       - Sources/Views/SettingsView.swift
       - Sources/Views/Components.swift
       - Sources/Views/DocumentPickerView.swift

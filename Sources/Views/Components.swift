@@ -159,6 +159,36 @@ struct ReaderSettingsForm: View {
             } footer: {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
+            Section {
+                ForEach(ReaderFontFamily.allCases, id: \.self) { family in
+                    Button {
+                        store.settings.fontFamily = family
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(family.displayName)
+                                .font(family.swiftUIFont(size: 17, weight: .bold))
+                                .foregroundColor(.primary)
+                                .frame(width: 64, alignment: .leading)
+                            Text("永和九年，岁在癸丑")
+                                .font(family.swiftUIFont(size: 17))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            if store.settings.fontFamily == family {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("字体")
+            } footer: {
+                Text("宋体、仿宋为系统字体。修改后立即重新分页，阅读位置保持不变。")
+            }
             Section("字号 \(Int(store.settings.fontSize))") {
                 Slider(value: fontSizeBinding, in: 14...30, step: 1)
             }
@@ -600,6 +630,59 @@ struct ReaderColorPanel: View {
                 UIScreen.main.brightness = CGFloat($0)
             }
         )
+    }
+}
+
+/// 点底栏「字体」弹出的面板：系统 / 宋体 / 仿宋，
+/// 每项用该字体预览名称与示例字，选中高亮，改动即时生效并重新分页。
+struct ReaderFontPanel: View {
+    @EnvironmentObject private var store: LibraryStore
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(ReaderFontFamily.allCases, id: \.self) { family in
+                fontRow(family)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(readerPanelBackground)
+        .foregroundColor(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func fontRow(_ family: ReaderFontFamily) -> some View {
+        let selected = store.settings.fontFamily == family
+        return Button {
+            store.settings.fontFamily = family
+        } label: {
+            HStack(spacing: 12) {
+                Text(family.displayName)
+                    .font(family.swiftUIFont(size: 17, weight: .bold))
+                    .frame(width: 64, alignment: .leading)
+                Text("永和九年，岁在癸丑")
+                    .font(family.swiftUIFont(size: 17))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(selected ? Color(white: 0.34) : readerPanelBoxBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("字体：\(family.displayName)")
     }
 }
 

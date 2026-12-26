@@ -90,6 +90,22 @@ enum ReaderTheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 阅读字体：宋体/仿宋用 iOS 系统字体。
+/// 实际 UIFont 解析见 ReaderFont.swift。
+enum ReaderFontFamily: String, Codable, CaseIterable, Sendable {
+    case system         // 系统默认
+    case songti         // 宋体（系统 Songti SC）
+    case fangsong       // 仿宋（系统 STFangsong）
+
+    var displayName: String {
+        switch self {
+        case .system: return "系统"
+        case .songti: return "宋体"
+        case .fangsong: return "仿宋"
+        }
+    }
+}
+
 /// 阅读翻页方式
 enum ReaderPageMode: String, Codable, CaseIterable, Sendable {
     case page     // 左右翻页
@@ -137,6 +153,8 @@ enum ReaderFooterContent: String, Codable, CaseIterable, Sendable {
 
 struct ReaderSettings: Codable, Sendable {
     var theme: ReaderTheme = .xuanzhi
+    /// 阅读字体，默认系统字体
+    var fontFamily: ReaderFontFamily = .system
     var fontSize: Double = 19
     var lineSpacing: Double = 8
     /// 翻页 / 滚动，默认翻页
@@ -169,11 +187,14 @@ struct ReaderSettings: Codable, Sendable {
 
     init() {}
 
-    // 自定义解码：老版本 settings.json 里的 fontFamily 字段直接忽略，
-    // 新增字段缺失时用默认值，避免设置丢失或解码失败。
+    // 自定义解码：新增字段缺失时用默认值，避免设置丢失或解码失败。
+    // fontFamily 先按字符串读再映射：老版本存的未知字体名回退系统字体，
+    // 不会因为枚举解码失败丢掉整份设置。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         theme = try container.decodeIfPresent(ReaderTheme.self, forKey: .theme) ?? .xuanzhi
+        let fontFamilyRaw = try container.decodeIfPresent(String.self, forKey: .fontFamily)
+        fontFamily = fontFamilyRaw.flatMap(ReaderFontFamily.init(rawValue:)) ?? .system
         fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 19
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 8
         pageMode = try container.decodeIfPresent(ReaderPageMode.self, forKey: .pageMode) ?? .page
@@ -191,7 +212,7 @@ struct ReaderSettings: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case theme, fontSize, lineSpacing, pageMode, pageAnimation
+        case theme, fontFamily, fontSize, lineSpacing, pageMode, pageAnimation
         case resumeOnLaunch
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
         case showFooter, footerContent, footerFontSize

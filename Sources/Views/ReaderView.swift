@@ -19,11 +19,11 @@ struct ReaderView: View {
     @State private var showingTOC = false
     /// 目录弹层当前页签：false=目录，true=书签列表
     @State private var tocShowsBookmarks = false
-    /// 底栏展开的面板：颜色（字号/背景/亮度）或设置（翻页/排版/更多），互斥
+    /// 底栏展开的面板：颜色（字号/背景/亮度）、字体或设置（翻页/排版/更多），互斥
     @State private var activePanel: BottomPanel = .none
 
     private enum BottomPanel {
-        case none, color, settings
+        case none, color, font, settings
     }
     /// 底栏章节进度滑杆：拖动中的目标章节（松手才跳转）
     @State private var sliderChapter: Double = 0
@@ -98,9 +98,12 @@ struct ReaderView: View {
                         Spacer()
                         if activePanel != .none {
                             Group {
-                                if activePanel == .color {
+                                switch activePanel {
+                                case .color:
                                     ReaderColorPanel()
-                                } else {
+                                case .font:
+                                    ReaderFontPanel()
+                                default:
                                     ReaderSettingsPanel()
                                 }
                             }
@@ -168,6 +171,7 @@ struct ReaderView: View {
             store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: newPage)
         }
         .onChange(of: store.settings.fontSize) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.fontFamily) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.lineSpacing) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.theme) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.pageMode) { _, _ in repaginatePreservingPosition() }
@@ -258,9 +262,10 @@ struct ReaderView: View {
 
     /// 底栏（香色风格深色两行）：
     /// 第一行 上一章 | 章节进度滑杆 | 下一章（拖动显示目标章节名，松手跳转）；
-    /// 第二行 目录 / 颜色 / 设置 三项等宽按钮：
-    /// 「颜色」展开字号/背景/亮度面板，「设置」展开翻页/排版/更多面板，
-    /// 两面板互斥、再点一次收起；面板展开时底栏保留、只隐藏滑杆行。
+    /// 第二行 目录 / 颜色 / 字体 / 设置 四项等宽按钮：
+    /// 「颜色」展开字号/背景/亮度面板，「字体」展开字体选择面板，
+    /// 「设置」展开翻页/排版/更多面板，三面板互斥、再点一次收起；
+    /// 面板展开时底栏保留、只隐藏滑杆行。
     /// 书签列表在目录弹层的「书签」页签里。
     private func bottomBar(geo: GeometryProxy) -> some View {
         VStack(spacing: 0) {
@@ -311,6 +316,9 @@ struct ReaderView: View {
                 }
                 barButton(title: "颜色", icon: "paintpalette", disabled: false) {
                     activePanel = activePanel == .color ? .none : .color
+                }
+                barButton(title: "字体", icon: "textformat", disabled: false) {
+                    activePanel = activePanel == .font ? .none : .font
                 }
                 barButton(title: "设置", icon: "gearshape", disabled: false) {
                     activePanel = activePanel == .settings ? .none : .settings
@@ -553,6 +561,7 @@ struct ReaderView: View {
                 contentSize: contentSize,
                 sideMargin: sideMargin,
                 topInset: topTextInset(geo: geo),
+                fontFamily: store.settings.fontFamily,
                 fontSize: store.settings.fontSize,
                 lineSpacing: store.settings.lineSpacing,
                 foreground: UIColor(palette.foreground),
@@ -724,6 +733,7 @@ struct ReaderView: View {
             return ReaderPaginator.paginate(
                 chapterTitle: chapter.title,
                 content: chapter.content,
+                fontFamily: store.settings.fontFamily,
                 fontSize: store.settings.fontSize,
                 lineSpacing: store.settings.lineSpacing,
                 foreground: UIColor(palette.foreground),
@@ -812,10 +822,10 @@ struct ReaderView: View {
         let chapter = chapters[index]
         return VStack(alignment: .leading, spacing: 10) {
             Text(chapter.title)
-                .font(.system(size: store.settings.fontSize + 2, weight: .bold))
+                .font(store.settings.fontFamily.swiftUIFont(size: CGFloat(store.settings.fontSize) + 2, weight: .bold))
                 .foregroundColor(palette.foreground)
             Text(ReaderPaginator.indentedText(chapter.content))
-                .font(.system(size: store.settings.fontSize))
+                .font(store.settings.fontFamily.swiftUIFont(size: CGFloat(store.settings.fontSize)))
                 .lineSpacing(store.settings.lineSpacing)
                 .foregroundColor(palette.foreground)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -916,6 +926,7 @@ struct ReaderView: View {
         pages = ReaderPaginator.paginate(
             chapterTitle: chapter.title,
             content: chapter.content,
+            fontFamily: store.settings.fontFamily,
             fontSize: store.settings.fontSize,
             lineSpacing: store.settings.lineSpacing,
             foreground: UIColor(palette.foreground),
@@ -942,6 +953,7 @@ struct ReaderView: View {
         let newPages = ReaderPaginator.paginate(
             chapterTitle: chapter.title,
             content: chapter.content,
+            fontFamily: store.settings.fontFamily,
             fontSize: store.settings.fontSize,
             lineSpacing: store.settings.lineSpacing,
             foreground: UIColor(palette.foreground),
@@ -1149,6 +1161,7 @@ private struct PageCurlView: UIViewControllerRepresentable {
     var contentSize: CGSize
     var sideMargin: CGFloat
     var topInset: CGFloat
+    var fontFamily: ReaderFontFamily
     var fontSize: Double
     var lineSpacing: Double
     var foreground: UIColor
@@ -1159,7 +1172,7 @@ private struct PageCurlView: UIViewControllerRepresentable {
 
     /// 排版参数签名：任一变化都需重新分页
     var layoutSignature: String {
-        "\(bookID.uuidString)|\(chapters.count)|\(fontSize)|\(lineSpacing)"
+        "\(bookID.uuidString)|\(chapters.count)|\(fontFamily.rawValue)|\(fontSize)|\(lineSpacing)"
             + "|\(Int(contentSize.width))x\(Int(contentSize.height))"
             + "|\(foreground.description)"
             + "|\(backgroundImageData?.count ?? 0)|\(backgroundImageOpacity)"
@@ -1230,6 +1243,7 @@ private struct PageCurlView: UIViewControllerRepresentable {
             let pages = ReaderPaginator.paginate(
                 chapterTitle: chapter.title,
                 content: chapter.content,
+                fontFamily: parent.fontFamily,
                 fontSize: parent.fontSize,
                 lineSpacing: parent.lineSpacing,
                 foreground: parent.foreground,
