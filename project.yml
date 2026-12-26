@@ -78,6 +78,23 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        # Release 体积优化：-Osize + 全模块编译 + 去符号/死代码，
+        # 不生成 dSYM；阅读性能不受影响（分页是轻量文本处理）。
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+          SWIFT_COMPILATION_MODE: wholemodule
+          GCC_OPTIMIZATION_LEVEL: s
+          DEAD_CODE_STRIPPING: "YES"
+          DEPLOYMENT_POSTPROCESSING: "YES"
+          STRIP_INSTALLED_PRODUCT: "YES"
+          COPY_PHASE_STRIP: "YES"
+          STRIP_STYLE: all
+          DEBUG_INFORMATION_FORMAT: dwarf
+          ENABLE_TESTABILITY: "NO"
+          ENABLE_NS_ASSERTIONS: "NO"
+          ASSETCATALOG_COMPILER_OPTIMIZATION: space
+          ARCHS: arm64
 schemes:
   XiangSeReader:
     build:

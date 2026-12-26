@@ -809,14 +809,13 @@ struct ReaderView: View {
 
     private func scrollChapterSection(index: Int) -> some View {
         let chapter = chapters[index]
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 10) {
             if index > 0 {
                 Divider()
                     .opacity(0.5)
-                    .padding(.bottom, 6)
             }
             Text(chapter.title)
-                .font(.system(size: store.settings.fontSize + 4, weight: .bold))
+                .font(.system(size: store.settings.fontSize + 2, weight: .bold))
                 .foregroundColor(palette.foreground)
             Text(ReaderPaginator.indentedText(chapter.content))
                 .font(.system(size: store.settings.fontSize))
@@ -825,8 +824,8 @@ struct ReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, sideMargin)
-        .padding(.top, 24)
-        .padding(.bottom, 36)
+        .padding(.top, index > 0 ? 14 : 8)
+        .padding(.bottom, 16)
     }
 
     /// 跳转/进入滚动模式时把加载范围重置到目标章附近

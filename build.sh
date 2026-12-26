@@ -33,8 +33,8 @@ fi
 rm -rf Payload ink-unsigned.ipa
 mkdir Payload
 cp -R "$APP_PATH" Payload/
-zip -qry ink-unsigned.ipa Payload
+zip -qry -9 ink-unsigned.ipa Payload
 rm -rf Payload
 
-echo "完成：$(pwd)/ink-unsigned.ipa"
+echo "完成：$(pwd)/ink-unsigned.ipa（$(du -h ink-unsigned.ipa | cut -f1)）"
 open -R ink-unsigned.ipa

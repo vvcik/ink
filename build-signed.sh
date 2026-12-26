@@ -56,8 +56,8 @@ codesign -dv "$APP_PATH" 2>&1 | grep -E "Authority|TeamIdentifier" || true
 rm -rf Payload ink.ipa
 mkdir Payload
 cp -R "$APP_PATH" Payload/
-zip -qry ink.ipa Payload
+zip -qry -9 ink.ipa Payload
 rm -rf Payload
 
-echo "完成：$(pwd)/ink.ipa"
+echo "完成：$(pwd)/ink.ipa（$(du -h ink.ipa | cut -f1)）"
 open -R ink.ipa
