@@ -128,6 +128,9 @@ struct ReaderView: View {
                 applyKeepScreenOn()
                 sliderChapter = Double(chapterIndex)
                 updateContentSize(geo: geo)
+                // 宋体/仿宋是 iOS 可下载字体，未下载时先请求，
+                // 下载完成靠通知重新分页（见下方 onReceive）。
+                store.settings.fontFamily.ensureDownloaded()
             }
             .onChange(of: geo.size) { _, _ in
                 updateContentSize(geo: geo)
@@ -171,7 +174,15 @@ struct ReaderView: View {
             store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: newPage)
         }
         .onChange(of: store.settings.fontSize) { _, _ in repaginatePreservingPosition() }
-        .onChange(of: store.settings.fontFamily) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.fontFamily) { _, newFamily in
+            newFamily.ensureDownloaded()
+            repaginatePreservingPosition()
+        }
+        // 可下载字体下载完成：刷新界面并按新字体重新分页
+        .onReceive(NotificationCenter.default.publisher(for: .readerFontDidDownload)) { _ in
+            store.objectWillChange.send()
+            repaginatePreservingPosition()
+        }
         .onChange(of: store.settings.lineSpacing) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.theme) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.pageMode) { _, _ in repaginatePreservingPosition() }

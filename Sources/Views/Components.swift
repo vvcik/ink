@@ -160,34 +160,24 @@ struct ReaderSettingsForm: View {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
             Section {
-                ForEach(ReaderFontFamily.allCases, id: \.self) { family in
-                    Button {
-                        store.settings.fontFamily = family
-                    } label: {
-                        HStack(spacing: 12) {
-                            Text(family.displayName)
-                                .font(family.swiftUIFont(size: 17, weight: .bold))
-                                .foregroundColor(.primary)
-                                .frame(width: 64, alignment: .leading)
-                            Text("永和九年，岁在癸丑")
-                                .font(family.swiftUIFont(size: 17))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            if store.settings.fontFamily == family {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundColor(.accentColor)
-                            }
-                        }
-                        .contentShape(Rectangle())
+                HStack(spacing: 10) {
+                    ForEach(ReaderFontFamily.allCases, id: \.self) { family in
+                        fontBlock(family)
                     }
-                    .buttonStyle(.plain)
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                .onAppear {
+                    // 宋体/仿宋是 iOS 可下载字体，提前请求下载，
+                    // 完成后预览与正文自动换成真字体。
+                    ReaderFontFamily.allCases.forEach { $0.ensureDownloaded() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .readerFontDidDownload)) { _ in
+                    store.objectWillChange.send()
                 }
             } header: {
                 Text("字体")
             } footer: {
-                Text("宋体、仿宋为系统字体。修改后立即重新分页，阅读位置保持不变。")
+                Text("宋体、仿宋为系统可下载字体，首次选择需联网下载，完成后自动生效并重新分页，阅读位置保持不变。")
             }
             Section("字号 \(Int(store.settings.fontSize))") {
                 Slider(value: fontSizeBinding, in: 14...30, step: 1)
@@ -283,6 +273,43 @@ struct ReaderSettingsForm: View {
         } message: {
             Text(photoError ?? "")
         }
+    }
+
+    /// 字体横向选项块：名称+示例字用该字体显示，选中描边+对勾。
+    private func fontBlock(_ family: ReaderFontFamily) -> some View {
+        let selected = store.settings.fontFamily == family
+        return Button {
+            family.ensureDownloaded()
+            store.settings.fontFamily = family
+        } label: {
+            VStack(spacing: 4) {
+                Text(family.displayName)
+                    .font(family.swiftUIFont(size: 17, weight: .bold))
+                    .foregroundColor(.primary)
+                Text("永和九年")
+                    .font(family.swiftUIFont(size: 14))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                        .padding(4)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("字体：\(family.displayName)")
     }
 
     private var photoErrorBinding: Binding<Bool> {
@@ -633,15 +660,17 @@ struct ReaderColorPanel: View {
     }
 }
 
-/// 点底栏「字体」弹出的面板：系统 / 宋体 / 仿宋，
-/// 每项用该字体预览名称与示例字，选中高亮，改动即时生效并重新分页。
+/// 点底栏「字体」弹出的面板：系统 / 宋体 / 仿宋横向三块，
+/// 每块用该字体预览名称与示例字，选中高亮，改动即时生效并重新分页。
+/// 宋体/仿宋是 iOS 可下载字体，打开面板即请求下载，
+/// 下载完成靠通知刷新预览（正文由阅读页监听同一通知重分页）。
 struct ReaderFontPanel: View {
     @EnvironmentObject private var store: LibraryStore
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 8) {
             ForEach(ReaderFontFamily.allCases, id: \.self) { family in
-                fontRow(family)
+                fontBlock(family)
             }
         }
         .padding(.horizontal, 16)
@@ -649,36 +678,43 @@ struct ReaderFontPanel: View {
         .background(readerPanelBackground)
         .foregroundColor(.white)
         .environment(\.colorScheme, .dark)
+        .onAppear {
+            ReaderFontFamily.allCases.forEach { $0.ensureDownloaded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerFontDidDownload)) { _ in
+            store.objectWillChange.send()
+        }
     }
 
-    private func fontRow(_ family: ReaderFontFamily) -> some View {
+    private func fontBlock(_ family: ReaderFontFamily) -> some View {
         let selected = store.settings.fontFamily == family
         return Button {
+            family.ensureDownloaded()
             store.settings.fontFamily = family
         } label: {
-            HStack(spacing: 12) {
+            VStack(spacing: 4) {
                 Text(family.displayName)
                     .font(family.swiftUIFont(size: 17, weight: .bold))
-                    .frame(width: 64, alignment: .leading)
-                Text("永和九年，岁在癸丑")
-                    .font(family.swiftUIFont(size: 17))
+                Text("永和九年")
+                    .font(family.swiftUIFont(size: 14))
                     .foregroundColor(.white.opacity(0.85))
                     .lineLimit(1)
-                Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(.accentColor)
-                }
             }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 42)
+            .frame(maxWidth: .infinity, minHeight: 56)
             .background(selected ? Color(white: 0.34) : readerPanelBoxBackground)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
             )
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                        .padding(4)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
