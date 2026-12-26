@@ -54,42 +54,37 @@ extension ReaderFontFamily {
 
 // MARK: - 封面
 
-/// 有封面图显示封面图，否则用书名排版的占位封面
+/// 用书名排版的占位封面，配色由导入时确定的下标决定
 struct BookCoverView: View {
     var title: String
-    var coverURLString: String?
+    var colorIndex: Int = 0
     var width: CGFloat = 72
     var height: CGFloat = 100
 
-    private var placeholderColor: Color {
-        let palette: [Color] = [
-            Color(red: 0.15, green: 0.27, blue: 0.33),
-            Color(red: 0.16, green: 0.62, blue: 0.56),
-            Color(red: 0.55, green: 0.25, blue: 0.22),
-            Color(red: 0.35, green: 0.30, blue: 0.55),
-            Color(red: 0.45, green: 0.35, blue: 0.18),
-            Color(red: 0.22, green: 0.40, blue: 0.28)
-        ]
-        let sum = title.unicodeScalars.reduce(0) { $0 + Int($1.value) }
-        return palette[sum % palette.count]
+    private static let palette: [Color] = [
+        Color(red: 0.15, green: 0.27, blue: 0.33),
+        Color(red: 0.16, green: 0.62, blue: 0.56),
+        Color(red: 0.55, green: 0.25, blue: 0.22),
+        Color(red: 0.35, green: 0.30, blue: 0.55),
+        Color(red: 0.45, green: 0.35, blue: 0.18),
+        Color(red: 0.22, green: 0.40, blue: 0.28)
+    ]
+
+    static var paletteCount: Int { palette.count }
+
+    private var coverColor: Color {
+        Self.palette[((colorIndex % Self.palette.count) + Self.palette.count) % Self.palette.count]
     }
 
     var body: some View {
-        Group {
-            if let coverURLString, let url = URL(string: coverURLString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    default:
-                        placeholder
-                    }
-                }
-            } else {
-                placeholder
-            }
+        ZStack {
+            coverColor
+            Text(title)
+                .font(.system(size: max(11, width * 0.17), weight: .semibold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+                .padding(.horizontal, 6)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -97,20 +92,6 @@ struct BookCoverView: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.black.opacity(0.12), lineWidth: 0.5)
         )
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            placeholderColor
-            VStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: max(11, width * 0.17), weight: .semibold))
-                    .foregroundColor(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(4)
-                    .padding(.horizontal, 6)
-            }
-        }
     }
 }
 

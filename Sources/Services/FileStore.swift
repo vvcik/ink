@@ -1,10 +1,9 @@
 import Foundation
 
-/// Documents 目录下的 JSON / 文本文件持久化。
+/// Documents 目录下的 JSON 文件持久化。
 /// 结构：
-///   books.json / sources.json / bookmarks.json / settings.json
-///   chapters/<bookID>.json        每本书的目录
-///   content/<bookID>/<index>.txt  在线章节正文缓存
+///   books.json / bookmarks.json / settings.json
+///   chapters/<bookID>.json   每本书的目录与正文
 enum FileStore {
     static var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -39,7 +38,7 @@ enum FileStore {
         try? data.write(to: fileURL, options: [.atomic])
     }
 
-    // MARK: 章节目录
+    // MARK: 章节目录与正文
 
     static func loadChapters(bookID: UUID) -> [Chapter] {
         load([Chapter].self, from: "chapters/\(bookID.uuidString).json") ?? []
@@ -49,31 +48,9 @@ enum FileStore {
         save(chapters, to: "chapters/\(bookID.uuidString).json")
     }
 
-    // MARK: 正文缓存
-
-    static func cachedContent(bookID: UUID, chapterIndex: Int) -> String? {
-        let fileURL = url(for: "content/\(bookID.uuidString)/\(chapterIndex).txt")
-        return try? String(contentsOf: fileURL, encoding: .utf8)
-    }
-
-    static func saveContent(_ text: String, bookID: UUID, chapterIndex: Int) {
-        let fileURL = url(for: "content/\(bookID.uuidString)/\(chapterIndex).txt")
-        ensureParentDirectory(of: fileURL)
-        try? text.write(to: fileURL, atomically: true, encoding: .utf8)
-    }
-
-    static func clearContentCache(bookID: UUID) {
-        let dir = url(for: "content/\(bookID.uuidString)")
-        try? FileManager.default.removeItem(at: dir)
-    }
-
-    static func clearAllContentCache() {
-        let dir = url(for: "content")
-        try? FileManager.default.removeItem(at: dir)
-    }
-
     static func deleteBookFiles(bookID: UUID) {
-        try? FileManager.default.removeItem(at: url(for: "chapters/\(bookID.uuidString).json"))
-        clearContentCache(bookID: bookID)
+        try? FileManager.default.removeItem(
+            at: url(for: "chapters/\(bookID.uuidString).json")
+        )
     }
 }

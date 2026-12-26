@@ -1,5 +1,28 @@
 import Foundation
 
+extension String {
+    var trimmed: String {
+        trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// TXT 解码：UTF-8 / GBK（GB_18030）自动识别。
+enum TextDecoding {
+    /// GB_18030 编码（兼容 GBK / GB2312）
+    static var gb18030: String.Encoding {
+        let cfEncoding = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
+        return String.Encoding(rawValue: nsEncoding)
+    }
+
+    /// 先试 UTF-8，失败再试 GB_18030。
+    static func decode(data: Data) -> String {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        if let text = String(data: data, encoding: gb18030) { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 /// 本地 TXT 导入：UTF-8 / GBK 解码 + 按章节标题自动切章。
 enum TextImporter {
 
@@ -14,7 +37,7 @@ enum TextImporter {
             if accessing { url.stopAccessingSecurityScopedResource() }
         }
         let data = try Data(contentsOf: url)
-        let text = TextDecoding.decode(data: data, charsetHint: nil)
+        let text = TextDecoding.decode(data: data)
         let title = url.deletingPathExtension().lastPathComponent
         return ImportedBook(title: title, chapters: splitChapters(text: text))
     }
@@ -70,7 +93,7 @@ enum TextImporter {
                 chapters.append(Chapter(
                     index: chapters.count,
                     title: "前言",
-                    inlineContent: preface
+                    content: preface
                 ))
             }
         }
@@ -87,7 +110,7 @@ enum TextImporter {
             chapters.append(Chapter(
                 index: chapters.count,
                 title: heading.title,
-                inlineContent: content
+                content: content
             ))
         }
         return chapters
@@ -105,7 +128,7 @@ enum TextImporter {
                 chapters.append(Chapter(
                     index: chapters.count,
                     title: "第\(chapters.count + 1)部分",
-                    inlineContent: String(remaining).trimmed
+                    content: String(remaining).trimmed
                 ))
                 break
             }
@@ -117,7 +140,7 @@ enum TextImporter {
             chapters.append(Chapter(
                 index: chapters.count,
                 title: "第\(chapters.count + 1)部分",
-                inlineContent: String(slice).trimmed
+                content: String(slice).trimmed
             ))
             remaining = remaining[slice.endIndex...]
             while remaining.first == "\n" || remaining.first == " " {

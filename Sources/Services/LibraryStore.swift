@@ -1,13 +1,10 @@
 import Foundation
 
-/// 全局状态：书架 / 书源 / 书签 / 阅读设置，JSON 持久化到 Documents。
+/// 全局状态：书架 / 书签 / 阅读设置，JSON 持久化到 Documents。
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var books: [Book] = [] {
         didSet { FileStore.save(books, to: "books.json") }
-    }
-    @Published var sources: [BookSource] = [] {
-        didSet { FileStore.save(sources, to: "sources.json") }
     }
     @Published var bookmarks: [Bookmark] = [] {
         didSet { FileStore.save(bookmarks, to: "bookmarks.json") }
@@ -18,11 +15,8 @@ final class LibraryStore: ObservableObject {
     /// 已加载到内存的目录缓存：bookID -> 章节列表
     @Published private(set) var chaptersByBook: [UUID: [Chapter]] = [:]
 
-    private let sourceService = SourceService()
-
     init() {
         books = FileStore.load([Book].self, from: "books.json") ?? []
-        sources = FileStore.load([BookSource].self, from: "sources.json") ?? []
         bookmarks = FileStore.load([Bookmark].self, from: "bookmarks.json") ?? []
         settings = FileStore.load(ReaderSettings.self, from: "settings.json") ?? ReaderSettings()
     }
@@ -39,38 +33,13 @@ final class LibraryStore: ObservableObject {
         books.first { $0.id == id }
     }
 
-    func isInShelf(bookURLString: String) -> Bool {
-        books.contains { $0.bookURLString == bookURLString }
-    }
-
     @discardableResult
-    func addLocalBook(title: String, chapters: [Chapter]) -> Book {
-        var book = Book(title: title, isLocal: true)
+    func addBook(title: String, author: String = "", chapters: [Chapter]) -> Book {
+        var book = Book(title: title, author: author)
+        book.coverColorIndex = title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % BookCoverView.paletteCount
         book.totalChapters = chapters.count
         books.insert(book, at: 0)
         saveChapters(chapters, for: book.id)
-        return book
-    }
-
-    @discardableResult
-    func addOnlineBook(result: SearchResult, info: SourceService.BookInfoAndTOC) -> Book {
-        if let existing = books.first(where: { $0.bookURLString == result.bookURLString }) {
-            return existing
-        }
-        var book = Book(
-            title: result.title,
-            author: result.author,
-            intro: info.intro.isEmpty ? result.intro : info.intro,
-            coverURLString: info.coverURLString ?? result.coverURLString,
-            bookURLString: result.bookURLString,
-            sourceID: result.sourceID,
-            sourceName: result.sourceName,
-            isLocal: false
-        )
-        book.totalChapters = info.chapters.count
-        books.insert(book, at: 0)
-        saveChapters(info.chapters, for: book.id)
-        prefetchContent(book: book, chapters: info.chapters, count: 5)
         return book
     }
 
@@ -87,7 +56,7 @@ final class LibraryStore: ObservableObject {
         books[index].lastReadAt = Date()
     }
 
-    // MARK: - 目录
+    // MARK: - 目录与正文
 
     func chapters(for bookID: UUID) -> [Chapter] {
         if let cached = chaptersByBook[bookID] { return cached }
@@ -105,96 +74,9 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// 在线书刷新目录；目录变化后清掉旧正文缓存，避免章号错位。
-    func refreshTOC(book: Book) async throws {
-        guard let sourceID = book.sourceID,
-              let source = sources.first(where: { $0.id == sourceID }),
-              let bookURL = book.bookURLString else {
-            throw SourceServiceError.sourceMissing
-        }
-        let info = try await sourceService.fetchBookInfoAndTOC(
-            source: source,
-            bookURLString: bookURL
-        )
-        FileStore.clearContentCache(bookID: book.id)
-        saveChapters(info.chapters, for: book.id)
-        if let index = books.firstIndex(where: { $0.id == book.id }) {
-            if !info.intro.isEmpty { books[index].intro = info.intro }
-            if let cover = info.coverURLString { books[index].coverURLString = cover }
-        }
-    }
-
-    // MARK: - 正文
-
-    /// 取章节正文：本地内嵌 -> 本地缓存文件 -> 在线抓取并缓存。
-    func chapterContent(book: Book, chapter: Chapter) async throws -> String {
-        if let inline = chapter.inlineContent, !inline.isEmpty {
-            return inline
-        }
-        if let cached = FileStore.cachedContent(bookID: book.id, chapterIndex: chapter.index),
-           !cached.isEmpty {
-            return cached
-        }
-        guard let sourceID = book.sourceID,
-              let source = sources.first(where: { $0.id == sourceID }),
-              let chapterURL = chapter.urlString else {
-            throw SourceServiceError.sourceMissing
-        }
-        let content = try await sourceService.fetchContent(
-            source: source,
-            chapterURLString: chapterURL
-        )
-        FileStore.saveContent(content, bookID: book.id, chapterIndex: chapter.index)
-        return content
-    }
-
-    /// 加入书架后后台预缓存前几章正文
-    private func prefetchContent(book: Book, chapters: [Chapter], count: Int) {
-        let targets = Array(chapters.prefix(count))
-        Task { [weak self] in
-            for chapter in targets {
-                guard let self else { return }
-                _ = try? await self.chapterContent(book: book, chapter: chapter)
-            }
-        }
-    }
-
-    func clearAllContentCache() {
-        FileStore.clearAllContentCache()
-    }
-
-    // MARK: - 书源
-
-    /// 导入书源：同名同址的替换旧的，返回导入条数
-    @discardableResult
-    func importSources(_ newSources: [BookSource]) -> Int {
-        var merged = sources
-        for newSource in newSources {
-            if let index = merged.firstIndex(where: {
-                $0.name == newSource.name && $0.url == newSource.url
-            }) {
-                var replacement = newSource
-                replacement.id = merged[index].id
-                merged[index] = replacement
-            } else {
-                merged.append(newSource)
-            }
-        }
-        sources = merged
-        return newSources.count
-    }
-
-    func setSourceEnabled(id: UUID, enabled: Bool) {
-        guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
-        sources[index].enabled = enabled
-    }
-
-    func deleteSource(id: UUID) {
-        sources.removeAll { $0.id == id }
-    }
-
-    var enabledSourceCount: Int {
-        sources.filter { $0.canSearch }.count
+    /// 章节正文（导入时已随目录存本地）
+    func chapterContent(chapter: Chapter) -> String {
+        chapter.content
     }
 
     // MARK: - 书签

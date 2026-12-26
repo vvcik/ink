@@ -6,9 +6,7 @@ struct BookDetailView: View {
     var bookID: UUID
 
     @State private var readerTarget: ReaderTarget? = nil
-    @State private var isRefreshing = false
     @State private var showingDeleteConfirm = false
-    @State private var alertMessage: String? = nil
 
     private var book: Book? { store.book(id: bookID) }
     private var chapters: [Chapter] { store.chaptersByBook[bookID] ?? [] }
@@ -53,20 +51,8 @@ struct BookDetailView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("目录、正文缓存与书签会一并删除。")
+            Text("目录、正文与书签会一并删除。")
         }
-        .alert("提示", isPresented: alertBinding) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? "")
-        }
-    }
-
-    private var alertBinding: Binding<Bool> {
-        Binding(
-            get: { alertMessage != nil },
-            set: { if !$0 { alertMessage = nil } }
-        )
     }
 
     private func headerSection(book: Book) -> some View {
@@ -74,7 +60,7 @@ struct BookDetailView: View {
             HStack(alignment: .top, spacing: 14) {
                 BookCoverView(
                     title: book.title,
-                    coverURLString: book.coverURLString,
+                    colorIndex: book.coverColorIndex,
                     width: 84,
                     height: 117
                 )
@@ -85,18 +71,13 @@ struct BookDetailView: View {
                         Text(book.author)
                             .foregroundColor(.secondary)
                     }
-                    Text(book.isLocal ? "本地书籍" : "来源：\(book.sourceName ?? "未知书源")")
+                    Text("本地导入 · \(book.addedAt.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Text("共 \(chapters.count) 章 · 已读 \(book.progressPercentText)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-            }
-            if !book.intro.isEmpty {
-                Text(book.intro)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
             }
         }
     }
@@ -113,21 +94,6 @@ struct BookDetailView: View {
                     book.lastReadAt == nil ? "开始阅读" : "继续阅读（第 \(book.lastReadChapterIndex + 1) 章）",
                     systemImage: "book"
                 )
-            }
-            if !book.isLocal {
-                Button {
-                    refresh(book: book)
-                } label: {
-                    if isRefreshing {
-                        HStack {
-                            ProgressView()
-                            Text("正在刷新目录…")
-                        }
-                    } else {
-                        Label("刷新目录", systemImage: "arrow.clockwise")
-                    }
-                }
-                .disabled(isRefreshing)
             }
         }
     }
@@ -167,7 +133,7 @@ struct BookDetailView: View {
     private func chapterSection(book: Book) -> some View {
         Section("目录（\(chapters.count) 章）") {
             if chapters.isEmpty {
-                Text("目录为空，在线书可点上方「刷新目录」重新抓取。")
+                Text("目录为空。")
                     .foregroundColor(.secondary)
             }
             ForEach(chapters) { chapter in
@@ -197,19 +163,6 @@ struct BookDetailView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func refresh(book: Book) {
-        isRefreshing = true
-        Task {
-            do {
-                try await store.refreshTOC(book: book)
-                alertMessage = "目录已刷新，共 \(store.chapters(for: book.id).count) 章"
-            } catch {
-                alertMessage = "刷新失败：\(error.localizedDescription)"
-            }
-            isRefreshing = false
         }
     }
 }

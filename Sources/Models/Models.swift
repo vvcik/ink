@@ -1,24 +1,18 @@
 import Foundation
 
-// MARK: - 书籍
+// MARK: - 书籍（本地导入）
 
 struct Book: Identifiable, Codable, Sendable {
     var id: UUID = UUID()
     var title: String
     var author: String = ""
-    var intro: String = ""
-    var coverURLString: String? = nil
-    /// 在线书的详情页地址；本地书为 nil
-    var bookURLString: String? = nil
-    /// 来源书源 id（书源被删后刷新目录会失败）；本地书为 nil
-    var sourceID: UUID? = nil
-    var sourceName: String? = nil
-    var isLocal: Bool = false
+    /// 占位封面配色下标（见 BookCoverView 的配色表）
+    var coverColorIndex: Int = 0
     var addedAt: Date = Date()
     /// 上次读到的章节下标（0 起）
     var lastReadChapterIndex: Int = 0
     var lastReadAt: Date? = nil
-    /// 已缓存的目录章节数，用于进度百分比
+    /// 目录章节数，用于进度百分比
     var totalChapters: Int = 0
 
     var progressFraction: Double {
@@ -28,7 +22,7 @@ struct Book: Identifiable, Codable, Sendable {
     }
 
     var progressPercentText: String {
-        guard totalChapters > 0 else { return "未开始" }
+        guard totalChapters > 0, lastReadAt != nil else { return "未开始" }
         return "\(Int((progressFraction * 100).rounded()))%"
     }
 }
@@ -39,10 +33,8 @@ struct Chapter: Identifiable, Codable, Sendable {
     var id: UUID = UUID()
     var index: Int
     var title: String
-    /// 在线章节地址；本地书为 nil
-    var urlString: String? = nil
-    /// 本地书的正文直接存这里；在线书正文按章缓存为独立文件
-    var inlineContent: String? = nil
+    /// 正文直接随目录一起存本地
+    var content: String = ""
 }
 
 // MARK: - 书签
@@ -54,20 +46,6 @@ struct Bookmark: Identifiable, Codable, Sendable {
     var chapterTitle: String
     var excerpt: String = ""
     var createdAt: Date = Date()
-}
-
-// MARK: - 搜索结果
-
-struct SearchResult: Identifiable, Sendable {
-    var id: String { sourceID.uuidString + "|" + bookURLString }
-    var title: String
-    var author: String
-    var intro: String
-    var coverURLString: String?
-    var lastChapter: String
-    var bookURLString: String
-    var sourceID: UUID
-    var sourceName: String
 }
 
 // MARK: - 阅读设置

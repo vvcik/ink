@@ -16,6 +16,7 @@ struct BookshelfView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
+                            importButton
                             if let book = store.continueReadingBook {
                                 continueReadingCard(book: book)
                             }
@@ -43,15 +44,14 @@ struct BookshelfView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Image(systemName: "plus")
+                        Label("导入小说", systemImage: "plus")
                     }
-                    .accessibilityLabel("导入 TXT")
                 }
             }
             .fileImporter(
                 isPresented: $showingImporter,
                 allowedContentTypes: [.plainText, .text],
-                allowsMultipleSelection: false
+                allowsMultipleSelection: true
             ) { result in
                 handleImport(result)
             }
@@ -73,13 +73,24 @@ struct BookshelfView: View {
         )
     }
 
+    private var importButton: some View {
+        Button {
+            showingImporter = true
+        } label: {
+            Label("导入小说（TXT）", systemImage: "square.and.arrow.down")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
     private var emptyState: some View {
         ContentUnavailableView {
             Label("书架是空的", systemImage: "books.vertical")
         } description: {
-            Text("导入本地 TXT，或先到「书源」导入书源后在「搜索」里找书。")
+            Text("导入本地 TXT 小说即可开始阅读，支持 UTF-8 / GBK 编码与多选导入，章节会自动切分。")
         } actions: {
-            Button("导入 TXT") { showingImporter = true }
+            Button("导入小说") { showingImporter = true }
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -94,7 +105,7 @@ struct BookshelfView: View {
             HStack(spacing: 14) {
                 BookCoverView(
                     title: book.title,
-                    coverURLString: book.coverURLString,
+                    colorIndex: book.coverColorIndex,
                     width: 56,
                     height: 78
                 )
@@ -135,7 +146,7 @@ struct BookshelfView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         BookCoverView(
                             title: book.title,
-                            coverURLString: book.coverURLString,
+                            colorIndex: book.coverColorIndex,
                             width: 96,
                             height: 134
                         )
@@ -171,7 +182,7 @@ struct BookshelfView: View {
                     HStack(spacing: 12) {
                         BookCoverView(
                             title: book.title,
-                            coverURLString: book.coverURLString,
+                            colorIndex: book.coverColorIndex,
                             width: 48,
                             height: 67
                         )
@@ -208,11 +219,6 @@ struct BookshelfView: View {
     private func bookMeta(_ book: Book) -> String {
         var parts: [String] = []
         if !book.author.isEmpty { parts.append(book.author) }
-        if book.isLocal {
-            parts.append("本地")
-        } else if let sourceName = book.sourceName {
-            parts.append(sourceName)
-        }
         parts.append("共 \(book.totalChapters) 章")
         return parts.joined(separator: " · ")
     }
@@ -220,18 +226,31 @@ struct BookshelfView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
-            do {
-                let imported = try TextImporter.importTXT(url: url)
-                guard !imported.chapters.isEmpty else {
-                    alertMessage = "文件内容为空，未导入"
-                    return
+            guard !urls.isEmpty else { return }
+            var importedTitles: [String] = []
+            var failures: [String] = []
+            for url in urls {
+                do {
+                    let imported = try TextImporter.importTXT(url: url)
+                    guard !imported.chapters.isEmpty else {
+                        failures.append("《\(imported.title)》内容为空")
+                        continue
+                    }
+                    store.addBook(title: imported.title, chapters: imported.chapters)
+                    importedTitles.append("《\(imported.title)》\(imported.chapters.count) 章")
+                } catch {
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
-                store.addLocalBook(title: imported.title, chapters: imported.chapters)
-                alertMessage = "已导入《\(imported.title)》，共 \(imported.chapters.count) 章"
-            } catch {
-                alertMessage = "导入失败：\(error.localizedDescription)"
             }
+            var message = ""
+            if !importedTitles.isEmpty {
+                message += "已导入 " + importedTitles.joined(separator: "、")
+            }
+            if !failures.isEmpty {
+                if !message.isEmpty { message += "\n" }
+                message += "未导入：" + failures.joined(separator: "；")
+            }
+            alertMessage = message.isEmpty ? nil : message
         case .failure(let error):
             alertMessage = "导入失败：\(error.localizedDescription)"
         }

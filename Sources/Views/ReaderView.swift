@@ -157,7 +157,7 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let errorMessage {
             VStack(spacing: 14) {
-                Image(systemName: "wifi.exclamationmark")
+                Image(systemName: "book.closed")
                     .font(.largeTitle)
                     .foregroundColor(palette.secondary)
                 Text(errorMessage)
@@ -313,32 +313,21 @@ struct ReaderView: View {
     }
 
     private func loadChapter() async {
-        guard let book else {
+        guard book != nil else {
             errorMessage = "书籍不存在"
+            isLoading = false
             return
         }
         let loadedChapters = store.chapters(for: bookID)
         guard loadedChapters.indices.contains(chapterIndex) else {
-            errorMessage = "章节不存在，请刷新目录后重试"
+            errorMessage = "章节不存在"
+            isLoading = false
             return
         }
-        let targetIndex = chapterIndex
-        let chapter = loadedChapters[targetIndex]
         isLoading = true
         errorMessage = nil
-        do {
-            let text = try await store.chapterContent(book: book, chapter: chapter)
-            guard targetIndex == chapterIndex else { return }
-            content = text
-            store.updateProgress(bookID: bookID, chapterIndex: targetIndex)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard targetIndex == chapterIndex else { return }
-            errorMessage = error.localizedDescription
-        }
-        if targetIndex == chapterIndex {
-            isLoading = false
-        }
+        content = store.chapterContent(chapter: loadedChapters[chapterIndex])
+        store.updateProgress(bookID: bookID, chapterIndex: chapterIndex)
+        isLoading = false
     }
 }
