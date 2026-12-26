@@ -1,0 +1,20 @@
+# Xcode / 构建产物
+DerivedData/
+build/
+*.ipa
+Payload/
+
+# XcodeGen 生成的工程（由 project.yml 生成，不入库）
+*.xcodeproj
+Info.plist
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# 用户数据
+xcuserdata/
+*.xcuserstate
