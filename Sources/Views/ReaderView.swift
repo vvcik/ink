@@ -810,10 +810,6 @@ struct ReaderView: View {
     private func scrollChapterSection(index: Int) -> some View {
         let chapter = chapters[index]
         return VStack(alignment: .leading, spacing: 10) {
-            if index > 0 {
-                Divider()
-                    .opacity(0.5)
-            }
             Text(chapter.title)
                 .font(.system(size: store.settings.fontSize + 2, weight: .bold))
                 .foregroundColor(palette.foreground)
