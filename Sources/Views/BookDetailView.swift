@@ -40,7 +40,11 @@ struct BookDetailView: View {
             _ = store.chapters(for: bookID)
         }
         .fullScreenCover(item: $readerTarget) { target in
-            ReaderView(bookID: target.bookID, startChapterIndex: target.chapterIndex)
+            ReaderView(
+                bookID: target.bookID,
+                startChapterIndex: target.chapterIndex,
+                startPageIndex: target.pageIndex
+            )
         }
         .confirmationDialog("确定删除这本书？", isPresented: $showingDeleteConfirm, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
@@ -87,7 +91,8 @@ struct BookDetailView: View {
             Button {
                 readerTarget = ReaderTarget(
                     bookID: book.id,
-                    chapterIndex: book.lastReadChapterIndex
+                    chapterIndex: book.lastReadChapterIndex,
+                    pageIndex: book.lastReadPageIndex
                 )
             } label: {
                 Label(

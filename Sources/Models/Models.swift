@@ -11,6 +11,8 @@ struct Book: Identifiable, Codable, Sendable {
     var addedAt: Date = Date()
     /// 上次读到的章节下标（0 起）
     var lastReadChapterIndex: Int = 0
+    /// 上次读到的章内页码下标（0 起，翻页模式用；滚动模式忽略）
+    var lastReadPageIndex: Int = 0
     var lastReadAt: Date? = nil
     /// 目录章节数，用于进度百分比
     var totalChapters: Int = 0
@@ -24,6 +26,28 @@ struct Book: Identifiable, Codable, Sendable {
     var progressPercentText: String {
         guard totalChapters > 0, lastReadAt != nil else { return "未开始" }
         return "\(Int((progressFraction * 100).rounded()))%"
+    }
+}
+
+extension Book {
+    // 自定义解码：老版本 books.json 没有 lastReadPageIndex 等新字段时
+    // 用默认值，避免整架书解码失败丢失。放在 extension 里保留成员初始化器。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        author = try container.decodeIfPresent(String.self, forKey: .author) ?? ""
+        coverColorIndex = try container.decodeIfPresent(Int.self, forKey: .coverColorIndex) ?? 0
+        addedAt = try container.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        lastReadChapterIndex = try container.decodeIfPresent(Int.self, forKey: .lastReadChapterIndex) ?? 0
+        lastReadPageIndex = try container.decodeIfPresent(Int.self, forKey: .lastReadPageIndex) ?? 0
+        lastReadAt = try container.decodeIfPresent(Date.self, forKey: .lastReadAt)
+        totalChapters = try container.decodeIfPresent(Int.self, forKey: .totalChapters) ?? 0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, author, coverColorIndex, addedAt
+        case lastReadChapterIndex, lastReadPageIndex, lastReadAt, totalChapters
     }
 }
 
@@ -119,6 +143,9 @@ struct ReaderSettings: Codable, Sendable {
     var pageMode: ReaderPageMode = .page
     /// 翻页动画，默认左右平移
     var pageAnimation: ReaderPageAnimation = .slide
+    /// 冷启动后直接打开上次阅读的书并恢复章节/页码。默认开；
+    /// 关闭时启动进书架。从阅读页返回书架不会再次触发。
+    var resumeOnLaunch: Bool = true
     /// 阅读时屏幕常亮。默认开：看书时长时间不触屏，
     /// 系统自动锁屏会打断阅读；可在设置里关闭省电。
     var keepScreenOn: Bool = true
@@ -151,6 +178,7 @@ struct ReaderSettings: Codable, Sendable {
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 8
         pageMode = try container.decodeIfPresent(ReaderPageMode.self, forKey: .pageMode) ?? .page
         pageAnimation = try container.decodeIfPresent(ReaderPageAnimation.self, forKey: .pageAnimation) ?? .slide
+        resumeOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .resumeOnLaunch) ?? true
         keepScreenOn = try container.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? true
         useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
         backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
@@ -164,6 +192,7 @@ struct ReaderSettings: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case theme, fontSize, lineSpacing, pageMode, pageAnimation
+        case resumeOnLaunch
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
         case showFooter, footerContent, footerFontSize
         case sideMargin, topMargin, bottomMargin

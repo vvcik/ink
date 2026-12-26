@@ -118,51 +118,18 @@ struct BookCoverView: View {
 // MARK: - 阅读设置表单（设置页与阅读器共用）
 
 struct ReaderSettingsForm: View {
+    /// 设置页一级平铺时显示「启动后继续上次阅读」；阅读器内表单不显示
+    var showResumeOnLaunch: Bool = false
     @EnvironmentObject private var store: LibraryStore
     @State private var photoItem: PhotosPickerItem? = nil
     @State private var photoError: String? = nil
 
     var body: some View {
         Form {
-            Section("背景") {
-                Picker("背景", selection: themeBinding) {
-                    ForEach(ReaderTheme.allCases, id: \.self) { theme in
-                        Text(theme.displayName).tag(theme)
-                    }
+            if showResumeOnLaunch {
+                Section("阅读") {
+                    Toggle("启动后继续上次阅读", isOn: resumeOnLaunchBinding)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            Section {
-                if store.backgroundImageData != nil {
-                    Toggle("使用自定义背景图片", isOn: useCustomBackgroundBinding)
-                }
-                PhotosPicker(selection: $photoItem, matching: .images) {
-                    Label(
-                        store.backgroundImageData == nil ? "从相册选择背景图片" : "更换背景图片",
-                        systemImage: "photo"
-                    )
-                }
-                if store.settings.useCustomBackground && store.backgroundImageData != nil {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("图片不透明度 \(Int(store.settings.backgroundImageOpacity * 100))%")
-                        Slider(value: backgroundOpacityBinding, in: 0.1...1.0, step: 0.05)
-                        Text("调低更护眼、文字更清晰；调高图片更明显。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                if store.backgroundImageData != nil {
-                    Button(role: .destructive) {
-                        store.removeCustomBackground()
-                    } label: {
-                        Label("移除自定义背景", systemImage: "trash")
-                    }
-                }
-            } header: {
-                Text("自定义背景")
-            } footer: {
-                Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
             }
             Section("翻页方式") {
                 Picker("翻页方式", selection: pageModeBinding) {
@@ -186,6 +153,11 @@ struct ReaderSettingsForm: View {
                 Text("翻页动画")
             } footer: {
                 Text("仅翻页方式为「翻页」时生效：左右平移可跟手拖动，仿真翻页是卷页效果。")
+            }
+            Section {
+                Toggle("阅读时屏幕常亮", isOn: keepScreenOnBinding)
+            } footer: {
+                Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
             Section("字号 \(Int(store.settings.fontSize))") {
                 Slider(value: fontSizeBinding, in: 14...30, step: 1)
@@ -229,10 +201,45 @@ struct ReaderSettingsForm: View {
             } footer: {
                 Text("页脚是阅读页底部显示章节名与页码的小字；隐藏后正文可用高度增加。")
             }
+            Section("背景") {
+                Picker("背景", selection: themeBinding) {
+                    ForEach(ReaderTheme.allCases, id: \.self) { theme in
+                        Text(theme.displayName).tag(theme)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
             Section {
-                Toggle("阅读时屏幕常亮", isOn: keepScreenOnBinding)
+                if store.backgroundImageData != nil {
+                    Toggle("使用自定义背景图片", isOn: useCustomBackgroundBinding)
+                }
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label(
+                        store.backgroundImageData == nil ? "从相册选择背景图片" : "更换背景图片",
+                        systemImage: "photo"
+                    )
+                }
+                if store.settings.useCustomBackground && store.backgroundImageData != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("图片不透明度 \(Int(store.settings.backgroundImageOpacity * 100))%")
+                        Slider(value: backgroundOpacityBinding, in: 0.1...1.0, step: 0.05)
+                        Text("调低更护眼、文字更清晰；调高图片更明显。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if store.backgroundImageData != nil {
+                    Button(role: .destructive) {
+                        store.removeCustomBackground()
+                    } label: {
+                        Label("移除自定义背景", systemImage: "trash")
+                    }
+                }
+            } header: {
+                Text("自定义背景")
             } footer: {
-                Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
+                Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
             }
             Section("预览") {
                 ZStack(alignment: .topLeading) {
@@ -355,6 +362,13 @@ struct ReaderSettingsForm: View {
         )
     }
 
+    private var resumeOnLaunchBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.resumeOnLaunch },
+            set: { store.settings.resumeOnLaunch = $0 }
+        )
+    }
+
     private var keepScreenOnBinding: Binding<Bool> {
         Binding(
             get: { store.settings.keepScreenOn },
@@ -403,5 +417,7 @@ struct ReaderSettingsForm: View {
 struct ReaderTarget: Identifiable {
     var bookID: UUID
     var chapterIndex: Int
-    var id: String { "\(bookID.uuidString)-\(chapterIndex)" }
+    /// 章内起始页码（0 起），继续上次阅读时恢复到上次的页
+    var pageIndex: Int = 0
+    var id: String { "\(bookID.uuidString)-\(chapterIndex)-\(pageIndex)" }
 }

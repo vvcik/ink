@@ -46,9 +46,12 @@ struct ReaderView: View {
         case page(Int)
     }
 
-    init(bookID: UUID, startChapterIndex: Int) {
+    init(bookID: UUID, startChapterIndex: Int, startPageIndex: Int = 0) {
         self.bookID = bookID
         _chapterIndex = State(initialValue: startChapterIndex)
+        _pageIndex = State(initialValue: max(0, startPageIndex))
+        // 首次分页落到上次的页（分页时自动夹回有效范围）
+        _pendingPageTarget = State(initialValue: .page(max(0, startPageIndex)))
         _scrollLowerIndex = State(initialValue: max(0, startChapterIndex - 1))
         _scrollUpperIndex = State(initialValue: startChapterIndex + 1)
         _scrollPositionID = State(initialValue: startChapterIndex)
@@ -98,7 +101,7 @@ struct ReaderView: View {
                 _ = store.chapters(for: bookID)
                 if !chapters.isEmpty {
                     chapterIndex = min(max(chapterIndex, 0), chapters.count - 1)
-                    store.updateProgress(bookID: bookID, chapterIndex: chapterIndex)
+                    store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: pageIndex)
                 }
                 applyKeepScreenOn()
                 updateContentSize(geo: geo)
@@ -131,9 +134,14 @@ struct ReaderView: View {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: chapterIndex) { _, newIndex in
-            store.updateProgress(bookID: bookID, chapterIndex: newIndex)
             repaginate(target: pendingPageTarget)
             pendingPageTarget = .first
+            store.updateProgress(bookID: bookID, chapterIndex: newIndex, pageIndex: pageIndex)
+        }
+        // 翻页即保存页码，冷启动继续阅读能恢复到上次的页
+        .onChange(of: pageIndex) { _, newPage in
+            guard !chapters.isEmpty else { return }
+            store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: newPage)
         }
         .onChange(of: store.settings.fontSize) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.lineSpacing) { _, _ in repaginatePreservingPosition() }
@@ -812,15 +820,23 @@ struct ReaderView: View {
     }
 
     private func repaginatePreservingPosition() {
+        // 首次分页（还没页数据）：按待落页码分页，恢复上次阅读的页
+        if pages.isEmpty, case .page = pendingPageTarget {
+            // 尺寸还没就绪分页失败时保留待落页码，下次尺寸更新再落
+            if repaginate(target: pendingPageTarget) {
+                pendingPageTarget = .first
+            }
+            return
+        }
         let offset = pages.indices.contains(pageIndex) ? pages[pageIndex].startOffset : 0
         repaginate(preservingOffset: offset)
     }
 
-    private func repaginate(target: PageTarget) {
+    @discardableResult
+    private func repaginate(target: PageTarget) -> Bool {
         guard let chapter = currentChapter, contentSize.width > 40, contentSize.height > 40 else {
             pages = []
-            pageIndex = 0
-            return
+            return false
         }
         pages = ReaderPaginator.paginate(
             chapterTitle: chapter.title,
@@ -839,6 +855,7 @@ struct ReaderView: View {
             pageIndex = min(max(index, 0), max(0, pages.count - 1))
         }
         refreshAdjacentPages()
+        return true
     }
 
     private func repaginate(preservingOffset offset: Int) {

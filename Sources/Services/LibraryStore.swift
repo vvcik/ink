@@ -46,9 +46,11 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - 书架
 
-    var continueReadingBook: Book? {
+    /// 最近读过的一本书（启动后继续上次阅读用）。
+    /// 没有阅读记录、或书已删除（不在书架里）时为 nil，启动进书架。
+    var lastReadBook: Book? {
         books
-            .filter { $0.lastReadAt != nil && $0.progressFraction < 1 }
+            .filter { $0.lastReadAt != nil }
             .max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
     }
 
@@ -79,9 +81,10 @@ final class LibraryStore: ObservableObject {
         FileStore.deleteBookFiles(bookID: book.id)
     }
 
-    func updateProgress(bookID: UUID, chapterIndex: Int) {
+    func updateProgress(bookID: UUID, chapterIndex: Int, pageIndex: Int = 0) {
         guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
         books[index].lastReadChapterIndex = chapterIndex
+        books[index].lastReadPageIndex = max(0, pageIndex)
         books[index].lastReadAt = Date()
     }
 

@@ -5,7 +5,6 @@ struct BookshelfView: View {
     @EnvironmentObject private var store: LibraryStore
     @AppStorage("bookshelfLayout") private var layout: String = "grid"
     @State private var showingImporter = false
-    @State private var readerTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
     @State private var isImporting = false
     /// 导入批次号：看门狗与完成回调靠它对齐，避免旧批次误复位新批次
@@ -28,18 +27,16 @@ struct BookshelfView: View {
                     emptyState
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            importButton
-                            if let book = store.continueReadingBook {
-                                continueReadingCard(book: book)
-                            }
+                        Group {
                             if layout == "grid" {
                                 gridView
                             } else {
                                 listView
                             }
                         }
-                        .padding()
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 16)
                     }
                 }
             }
@@ -57,12 +54,10 @@ struct BookshelfView: View {
                     Button {
                         startPickingFiles()
                     } label: {
-                        Label("导入小说", systemImage: "plus")
+                        Image(systemName: "plus")
                     }
+                    .accessibilityLabel("导入小说")
                 }
-            }
-            .fullScreenCover(item: $readerTarget) { target in
-                ReaderView(bookID: target.bookID, startChapterIndex: target.chapterIndex)
             }
         }
         // 选择器 / alert / 遮罩都在 NavigationStack 外层同级挂载，
@@ -124,65 +119,19 @@ struct BookshelfView: View {
         )
     }
 
-    private var importButton: some View {
-        Button {
-            startPickingFiles()
-        } label: {
-            Label("导入小说（TXT / EPUB）", systemImage: "square.and.arrow.down")
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-        }
-        .buttonStyle(.borderedProminent)
-    }
-
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("书架是空的", systemImage: "books.vertical")
-        } description: {
-            Text("导入本地 TXT / EPUB 小说即可开始阅读，支持多选导入，TXT 章节会自动切分。")
-        } actions: {
-            Button("导入小说") { startPickingFiles() }
-                .buttonStyle(.borderedProminent)
+        VStack(spacing: 8) {
+            Image(systemName: "books.vertical")
+                .font(.title2)
+                .foregroundColor(.secondary)
+            Text("书架是空的")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Text("点右上角 + 导入 TXT / EPUB")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
-    }
-
-    private func continueReadingCard(book: Book) -> some View {
-        Button {
-            readerTarget = ReaderTarget(
-                bookID: book.id,
-                chapterIndex: book.lastReadChapterIndex
-            )
-        } label: {
-            HStack(spacing: 14) {
-                BookCoverView(
-                    title: book.title,
-                    colorIndex: book.coverColorIndex,
-                    width: 56,
-                    height: 78
-                )
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("继续阅读")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text(book.title)
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    ProgressView(value: book.progressFraction)
-                    Text("已读 \(book.progressPercentText) · 共 \(book.totalChapters) 章")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Image(systemName: "play.circle.fill")
-                    .font(.title)
-                    .foregroundColor(.accentColor)
-            }
-            .padding()
-            .background(Color(.secondarySystemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var gridView: some View {
