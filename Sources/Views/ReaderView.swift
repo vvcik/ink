@@ -17,9 +17,10 @@ struct ReaderView: View {
     @State private var contentSize: CGSize = .zero
     @State private var showBars = false
     @State private var showingTOC = false
+    /// 目录弹层当前页签：false=目录，true=书签列表
+    @State private var tocShowsBookmarks = false
     /// 底部设置面板（香色风格）是否展开
     @State private var showingSettings = false
-    @State private var showingBookmarks = false
     /// 底栏章节进度滑杆：拖动中的目标章节（松手才跳转）
     @State private var sliderChapter: Double = 0
     @State private var isDraggingChapterSlider = false
@@ -173,7 +174,6 @@ struct ReaderView: View {
             if !visible { showingSettings = false }
         }
         .sheet(isPresented: $showingTOC) { tocSheet }
-        .sheet(isPresented: $showingBookmarks) { bookmarksSheet }
 
     }
 
@@ -251,7 +251,8 @@ struct ReaderView: View {
 
     /// 底栏（香色风格深色两行）：
     /// 第一行 上一章 | 章节进度滑杆 | 下一章（拖动显示目标章节名，松手跳转）；
-    /// 第二行 目录 / 书签（列表）/ 设置（展开底部设置面板）等宽按钮。
+    /// 第二行 目录 / 设置（展开底部设置面板）两项等宽按钮；
+    /// 书签列表在目录弹层的「书签」页签里。
     private func bottomBar(geo: GeometryProxy) -> some View {
         VStack(spacing: 0) {
             if isDraggingChapterSlider, let target = sliderTargetChapter {
@@ -293,10 +294,8 @@ struct ReaderView: View {
             Divider().background(Color.white.opacity(0.12))
             HStack(spacing: 0) {
                 barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
+                    tocShowsBookmarks = false
                     showingTOC = true
-                }
-                barButton(title: "书签", icon: "bookmark", disabled: chapters.isEmpty) {
-                    showingBookmarks = true
                 }
                 barButton(title: "设置", icon: "textformat.size", disabled: false) {
                     showingSettings = true
@@ -968,33 +967,26 @@ struct ReaderView: View {
 
     // MARK: - 目录 / 书签弹层
 
+    /// 目录弹层：顶部页签切换「目录 / 书签」，书签列表入口在此
+    /// （底栏已去掉书签按钮，顶栏书签图标负责添加/取消）。
     private var tocSheet: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                List(chapters) { chapter in
-                    Button {
-                        jumpToChapter(chapter.index)
-                        showingTOC = false
-                    } label: {
-                        HStack {
-                            Text(chapter.title)
-                                .foregroundColor(
-                                    chapter.index == chapterIndex ? .accentColor : .primary
-                                )
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(chapter.index + 1)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .id(chapter.index)
+            VStack(spacing: 0) {
+                Picker("页签", selection: $tocShowsBookmarks) {
+                    Text("目录").tag(false)
+                    Text("书签").tag(true)
                 }
-                .onAppear {
-                    proxy.scrollTo(chapterIndex, anchor: .center)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                if tocShowsBookmarks {
+                    bookmarksList
+                } else {
+                    chapterList
                 }
             }
-            .navigationTitle("目录")
+            .navigationTitle(tocShowsBookmarks ? "书签" : "目录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1004,51 +996,68 @@ struct ReaderView: View {
         }
     }
 
-    private var bookmarksSheet: some View {
-        NavigationStack {
-            Group {
-                let bookmarks = store.bookmarks(for: bookID)
-                if bookmarks.isEmpty {
-                    ContentUnavailableView(
-                        "暂无书签",
-                        systemImage: "bookmark",
-                        description: Text("点屏幕中央调出工具栏，再点顶栏右侧的书签图标即可添加。")
-                    )
-                } else {
-                    List {
-                        ForEach(bookmarks) { bookmark in
-                            Button {
-                                jumpToChapter(bookmark.chapterIndex)
-                                showingBookmarks = false
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(bookmark.chapterTitle)
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    if !bookmark.excerpt.isEmpty {
-                                        Text(bookmark.excerpt)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-                            }
-                            .swipeActions {
-                                Button(role: .destructive) {
-                                    store.deleteBookmark(id: bookmark.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
+    private var chapterList: some View {
+        ScrollViewReader { proxy in
+            List(chapters) { chapter in
+                Button {
+                    jumpToChapter(chapter.index)
+                    showingTOC = false
+                } label: {
+                    HStack {
+                        Text(chapter.title)
+                            .foregroundColor(
+                                chapter.index == chapterIndex ? .accentColor : .primary
+                            )
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(chapter.index + 1)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .id(chapter.index)
+            }
+            .onAppear {
+                proxy.scrollTo(chapterIndex, anchor: .center)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bookmarksList: some View {
+        let bookmarks = store.bookmarks(for: bookID)
+        if bookmarks.isEmpty {
+            ContentUnavailableView(
+                "暂无书签",
+                systemImage: "bookmark",
+                description: Text("点屏幕中央调出工具栏，再点顶栏右侧的书签图标即可添加。")
+            )
+        } else {
+            List {
+                ForEach(bookmarks) { bookmark in
+                    Button {
+                        jumpToChapter(bookmark.chapterIndex)
+                        showingTOC = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(bookmark.chapterTitle)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            if !bookmark.excerpt.isEmpty {
+                                Text(bookmark.excerpt)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
                             }
                         }
                     }
-                }
-            }
-            .navigationTitle("书签")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingBookmarks = false }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            store.deleteBookmark(id: bookmark.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
                 }
             }
         }

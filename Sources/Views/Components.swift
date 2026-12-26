@@ -419,9 +419,9 @@ private func resizedJPEGData(from image: UIImage, maxDimension: CGFloat) -> Data
 
 // MARK: - 阅读设置底部面板（香色风格）
 
-/// 点底栏「设置」弹出的底部面板：字号 A-/A+、背景色块、
-/// 「翻页 / 排版 / 更多」分区、亮度滑杆。深色半透明，
-/// 改动即时生效（与设置页表单共用同一份 store.settings）。
+/// 点底栏「设置」弹出的底部面板：上部是「翻页 / 排版 / 更多」分区，
+/// 下部常驻字号 A-/A+、背景色块、亮度滑杆三组（不随分区切换消失）。
+/// 深色半透明，改动即时生效（与设置页表单共用同一份 store.settings）。
 struct ReaderSettingsPanel: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var tab: PanelTab = .page
@@ -445,30 +445,32 @@ struct ReaderSettingsPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            fontRow
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
-            panelDivider
-            backgroundRow
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            panelDivider
+            // 上部：分区按钮 + 分区内容（可滚动，高度收紧避免占满大半屏）
             tabRow
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
             panelDivider
             ScrollView {
                 tabContent
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
             }
-            .frame(height: 210)
+            .frame(height: 150)
+            panelDivider
+            // 下部常驻三组：字号 / 背景 / 亮度，不随分区切换消失
+            fontRow
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            panelDivider
+            backgroundRow
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             panelDivider
             brightnessRow
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
         }
         .background(panelBackground)
         .foregroundColor(.white)
@@ -508,7 +510,7 @@ struct ReaderSettingsPanel: View {
             fontStepButton(title: "A-", delta: -1)
             Text("\(Int(store.settings.fontSize))")
                 .font(.title3)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 40)
                 .background(boxBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             fontStepButton(title: "A+", delta: 1)
@@ -522,7 +524,7 @@ struct ReaderSettingsPanel: View {
         } label: {
             Text(title)
                 .font(.title3)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 40)
                 .background(boxBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
@@ -585,7 +587,7 @@ struct ReaderSettingsPanel: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
+            .frame(height: 38)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(selected ? Color.accentColor : Color.white.opacity(0.15),
@@ -610,7 +612,7 @@ struct ReaderSettingsPanel: View {
                     Text(item.title)
                         .font(.body)
                         .foregroundColor(tab == item ? .accentColor : .white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 40)
                         .background(tab == item ? Color(white: 0.34) : boxBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
@@ -705,7 +707,7 @@ struct ReaderSettingsPanel: View {
                     Label("移除自定义背景", systemImage: "trash")
                 }
             } else {
-                Text("自定义背景：点上方「自定义」从相册选图。")
+                Text("自定义背景：点下方「自定义」从相册选图。")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.7))
             }
