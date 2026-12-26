@@ -761,6 +761,7 @@ struct ReaderView: View {
                     }
                 }
             }
+            .scrollIndicators(.hidden)
             .scrollPosition(id: $scrollPositionID, anchor: .top)
             .contentMargins(.top, topTextInset(geo: geo), for: .scrollContent)
             .contentMargins(.bottom, bottomTextInset(geo: geo) + 8, for: .scrollContent)

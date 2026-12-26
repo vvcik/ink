@@ -546,8 +546,8 @@ struct ReaderColorPanel: View {
 
     private func panelThemeName(_ theme: ReaderTheme) -> String {
         switch theme {
-        case .xuanzhi: return "推荐"
-        case .white: return "默认"
+        case .xuanzhi: return "宣纸"
+        case .white: return "纯白"
         case .eyeCare: return "护眼"
         case .night: return "夜间"
         }
