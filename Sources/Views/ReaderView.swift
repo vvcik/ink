@@ -86,9 +86,14 @@ struct ReaderView: View {
                         Spacer()
                         bottomBar(geo: geo)
                     }
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .transition(.opacity)
                 }
             }
+            // 锁死根容器为屏宽屏高，任何子视图尺寸异常都不能
+            // 把工具栏挤出屏幕。
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
             .onAppear {
                 _ = store.chapters(for: bookID)
                 if !chapters.isEmpty {
@@ -204,18 +209,24 @@ struct ReaderView: View {
                 Text(book?.title ?? "")
                     .font(.subheadline.bold())
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(currentChapter?.title ?? "")
                     .font(.caption)
                     .foregroundColor(palette.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer()
+            .layoutPriority(1)
+            Spacer(minLength: 8)
             if !chapters.isEmpty {
                 Text("第 \(chapterIndex + 1)/\(chapters.count) 章")
                     .font(.caption)
                     .foregroundColor(palette.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
         }
+        .frame(width: geo.size.width - 24)
         .foregroundColor(palette.foreground)
         .padding(.horizontal, 12)
         .padding(.top, max(effectiveTopInset(geo: geo), 12) + 6)
@@ -227,15 +238,15 @@ struct ReaderView: View {
     }
 
     private func bottomBar(geo: GeometryProxy) -> some View {
-        HStack {
+        // 五项等宽均分屏宽，不用 Spacer 撑（容器尺寸异常时 Spacer
+        // 会把按钮挤出屏幕右侧）。
+        HStack(spacing: 0) {
             barButton(title: "上一章", icon: "chevron.left", disabled: chapterIndex <= 0) {
                 jumpToChapter(chapterIndex - 1)
             }
-            Spacer()
             barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
                 showingTOC = true
             }
-            Spacer()
             barButton(
                 title: "书签",
                 icon: isCurrentBookmarked ? "bookmark.fill" : "bookmark",
@@ -243,11 +254,9 @@ struct ReaderView: View {
             ) {
                 toggleBookmark()
             }
-            Spacer()
             barButton(title: "设置", icon: "textformat.size", disabled: false) {
                 showingSettings = true
             }
-            Spacer()
             barButton(
                 title: "下一章",
                 icon: "chevron.right",
@@ -256,7 +265,7 @@ struct ReaderView: View {
                 jumpToChapter(chapterIndex + 1)
             }
         }
-        .padding(.horizontal, 20)
+        .frame(width: geo.size.width)
         .padding(.top, 10)
         .padding(.bottom, max(effectiveBottomInset(geo: geo), 10) + 6)
         .background(palette.background.opacity(0.96))
@@ -274,9 +283,13 @@ struct ReaderView: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon)
-                Text(title).font(.caption2)
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .foregroundColor(palette.foreground)
         .disabled(disabled)
@@ -1002,10 +1015,15 @@ private struct CurlPageView: View {
             background
             if let backgroundImageData,
                let image = UIImage(data: backgroundImageData) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .opacity(backgroundImageOpacity)
+                // 同 ReaderBackgroundView：overlay 承载，避免 scaledToFill
+                // 把页面容器撑大、连带工具栏溢出屏幕。
+                Color.clear
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .opacity(backgroundImageOpacity)
+                    }
                     .clipped()
             }
             ReaderPageTextView(text: text)

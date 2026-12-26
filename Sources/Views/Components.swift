@@ -54,10 +54,17 @@ struct ReaderBackgroundView: View {
             if store.settings.useCustomBackground,
                let data = store.backgroundImageData,
                let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .opacity(store.settings.backgroundImageOpacity)
+                // 用 Color.clear 承载 overlay：scaledToFill 的图片理想尺寸
+                // 会超过容器并撑大整个 ZStack（曾导致工具栏被挤出屏幕），
+                // overlay 不参与布局尺寸计算，再 clipped 裁掉溢出部分。
+                Color.clear
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .opacity(store.settings.backgroundImageOpacity)
+                    }
+                    .clipped()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
