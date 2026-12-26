@@ -79,6 +79,21 @@ enum ReaderPageMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 翻页模式下的翻页动画
+enum ReaderPageAnimation: String, Codable, CaseIterable, Sendable {
+    case none   // 无动画，直接切换
+    case slide  // 左右平移，跟手拖动
+    case curl   // 仿真翻页（pageCurl 卷页）
+
+    var displayName: String {
+        switch self {
+        case .none: return "无动画"
+        case .slide: return "左右平移"
+        case .curl: return "仿真翻页"
+        }
+    }
+}
+
 /// 阅读页底部页脚显示内容
 enum ReaderFooterContent: String, Codable, CaseIterable, Sendable {
     case chapterAndProgress  // 章节名 + 页码/进度
@@ -102,6 +117,8 @@ struct ReaderSettings: Codable, Sendable {
     var lineSpacing: Double = 8
     /// 翻页 / 滚动，默认翻页
     var pageMode: ReaderPageMode = .page
+    /// 翻页动画，默认左右平移
+    var pageAnimation: ReaderPageAnimation = .slide
     /// 阅读时屏幕常亮。默认开：看书时长时间不触屏，
     /// 系统自动锁屏会打断阅读；可在设置里关闭省电。
     var keepScreenOn: Bool = true
@@ -133,6 +150,7 @@ struct ReaderSettings: Codable, Sendable {
         fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 19
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 8
         pageMode = try container.decodeIfPresent(ReaderPageMode.self, forKey: .pageMode) ?? .page
+        pageAnimation = try container.decodeIfPresent(ReaderPageAnimation.self, forKey: .pageAnimation) ?? .slide
         keepScreenOn = try container.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? true
         useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
         backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
@@ -145,7 +163,7 @@ struct ReaderSettings: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case theme, fontSize, lineSpacing, pageMode
+        case theme, fontSize, lineSpacing, pageMode, pageAnimation
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
         case showFooter, footerContent, footerFontSize
         case sideMargin, topMargin, bottomMargin

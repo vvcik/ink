@@ -21,15 +21,37 @@ struct ReaderView: View {
     @State private var showingBookmarks = false
     /// 切章后落到第一页还是最后一页（上一页跨章时落到上一章最后一页）
     @State private var pendingPageTarget: PageTarget = .first
+    /// 左右平移动画：当前页的横向偏移（跟手拖动 / 点按动画共用）
+    @State private var slideOffset: CGFloat = 0
+    @State private var slideAnimating = false
+    @State private var viewportWidth: CGFloat = 0
+    /// 平移跨章时相邻章的分页缓存（仅平移动画需要，避免拖动时现算）
+    @State private var adjacentPrevPages: [ReaderPage] = []
+    @State private var adjacentNextPages: [ReaderPage] = []
+    @State private var adjacentCacheChapter: Int = -1
+    /// 滚动模式已加载的章节范围（连续滚动，上下自动接章，数量有上限）
+    @State private var scrollLowerIndex: Int
+    @State private var scrollUpperIndex: Int
+    /// 滚动位置锚定的章节 id（iOS 17 scrollPosition），
+    /// 顶部接上一章 / 裁剪远处章节时靠它保持阅读位置不跳，
+    /// 同时用它判断当前实际所在章节。
+    @State private var scrollPositionID: Int?
+    @State private var scrollJumpToken = 0
+    /// 滚动模式最多同时保留的章节数，滚远的章节会被释放
+    private let maxLoadedScrollChapters = 7
 
     private enum PageTarget {
         case first
         case last
+        case page(Int)
     }
 
     init(bookID: UUID, startChapterIndex: Int) {
         self.bookID = bookID
         _chapterIndex = State(initialValue: startChapterIndex)
+        _scrollLowerIndex = State(initialValue: max(0, startChapterIndex - 1))
+        _scrollUpperIndex = State(initialValue: startChapterIndex + 1)
+        _scrollPositionID = State(initialValue: startChapterIndex)
     }
 
     private var book: Book? { store.book(id: bookID) }
@@ -112,6 +134,11 @@ struct ReaderView: View {
         .onChange(of: store.settings.lineSpacing) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.theme) { _, _ in repaginatePreservingPosition() }
         .onChange(of: store.settings.pageMode) { _, _ in repaginatePreservingPosition() }
+        .onChange(of: store.settings.pageAnimation) { _, _ in
+            slideOffset = 0
+            slideAnimating = false
+            refreshAdjacentPages()
+        }
         .onChange(of: store.settings.keepScreenOn) { _, _ in applyKeepScreenOn() }
         .sheet(isPresented: $showingTOC) { tocSheet }
         .sheet(isPresented: $showingBookmarks) { bookmarksSheet }
@@ -333,6 +360,21 @@ struct ReaderView: View {
     // MARK: - 翻页模式
 
     private func pageContent(geo: GeometryProxy) -> some View {
+        Group {
+            switch store.settings.pageAnimation {
+            case .curl:
+                curlPageContent(geo: geo)
+            case .slide:
+                slidePageContent(geo: geo)
+            case .none:
+                plainPageContent(geo: geo)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 无动画：直接切换（原有行为）
+    private func plainPageContent(geo: GeometryProxy) -> some View {
         ZStack {
             if pages.indices.contains(pageIndex) {
                 ReaderPageTextView(text: pages[pageIndex].text)
@@ -345,12 +387,7 @@ struct ReaderView: View {
         .padding(.horizontal, sideMargin)
         .padding(.top, topTextInset(geo: geo))
         .contentShape(Rectangle())
-        .gesture(
-            SpatialTapGesture()
-                .onEnded { value in
-                    handleTap(x: value.location.x, width: geo.size.width)
-                }
-        )
+        .gesture(tapGesture(geo: geo))
         .simultaneousGesture(
             DragGesture(minimumDistance: 50)
                 .onEnded { value in
@@ -366,6 +403,105 @@ struct ReaderView: View {
         )
         .animation(.easeInOut(duration: 0.18), value: pageIndex)
         .animation(.easeInOut(duration: 0.18), value: chapterIndex)
+    }
+
+    /// 左右平移：当前页与相邻页并排，拖动跟手，松手按阈值完成或回弹；
+    /// 点左右三分之一同样带平移动画。相邻页可跨章。
+    private func slidePageContent(geo: GeometryProxy) -> some View {
+        let width = geo.size.width
+        return ZStack {
+            if slideOffset != 0,
+               let adjacent = adjacentPageText(direction: slideOffset < 0 ? 1 : -1) {
+                ReaderPageTextView(text: adjacent)
+                    .frame(width: contentSize.width, height: contentSize.height, alignment: .topLeading)
+                    .offset(x: slideOffset + (slideOffset < 0 ? width : -width))
+            }
+            if pages.indices.contains(pageIndex) {
+                ReaderPageTextView(text: pages[pageIndex].text)
+                    .frame(width: contentSize.width, height: contentSize.height, alignment: .topLeading)
+                    .offset(x: slideOffset)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, sideMargin)
+        .padding(.top, topTextInset(geo: geo))
+        .contentShape(Rectangle())
+        .gesture(tapGesture(geo: geo))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    guard !showBars, !slideAnimating else { return }
+                    let horizontal = value.translation.width
+                    guard abs(horizontal) > abs(value.translation.height) else { return }
+                    let direction = horizontal < 0 ? 1 : -1
+                    // 到全书首/末页时加阻力，拖不动的感觉
+                    let hasAdjacent = adjacentPageText(direction: direction) != nil
+                    slideOffset = min(max(horizontal, -width), width) * (hasAdjacent ? 1 : 0.35)
+                }
+                .onEnded { value in
+                    guard !showBars, !slideAnimating, slideOffset != 0 else {
+                        slideOffset = 0
+                        return
+                    }
+                    let direction = slideOffset < 0 ? 1 : -1
+                    let threshold = min(80, width * 0.18)
+                    let predicted = value.predictedEndTranslation.width
+                    let shouldTurn = adjacentPageText(direction: direction) != nil
+                        && (abs(slideOffset) > threshold
+                            || (direction > 0 && predicted < -width * 0.35)
+                            || (direction < 0 && predicted > width * 0.35))
+                    finishSlide(direction: direction, commit: shouldTurn)
+                }
+        )
+    }
+
+    /// 仿真翻页：UIPageViewController 的 pageCurl 卷页。
+    /// 左右点按/拖动由它自己的手势处理；中央三分之一叠一层点按唤出工具栏，
+    /// 工具栏显示时整屏点按先收起，避免误翻页。
+    private func curlPageContent(geo: GeometryProxy) -> some View {
+        ZStack {
+            PageCurlView(
+                bookID: bookID,
+                chapters: chapters,
+                chapterIndex: chapterIndex,
+                pageIndex: pageIndex,
+                contentSize: contentSize,
+                sideMargin: sideMargin,
+                topInset: topTextInset(geo: geo),
+                fontSize: store.settings.fontSize,
+                lineSpacing: store.settings.lineSpacing,
+                foreground: UIColor(palette.foreground),
+                background: palette.background,
+                backgroundImageData: store.settings.useCustomBackground
+                    ? store.backgroundImageData : nil,
+                backgroundImageOpacity: store.settings.backgroundImageOpacity,
+                onPageChanged: { newChapter, newPage in
+                    commitCurlPage(chapter: newChapter, page: newPage)
+                }
+            )
+            if showBars {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { showBars = false }
+            } else {
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: geo.size.width / 3)
+                        .allowsHitTesting(false)
+                    Color.clear.frame(width: geo.size.width / 3)
+                        .contentShape(Rectangle())
+                        .onTapGesture { showBars = true }
+                    Color.clear.frame(width: geo.size.width / 3)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private func tapGesture(geo: GeometryProxy) -> some Gesture {
+        SpatialTapGesture()
+            .onEnded { value in
+                handleTap(x: value.location.x, width: geo.size.width)
+            }
     }
 
     private func handleTap(x: CGFloat, width: CGFloat) {
@@ -384,54 +520,254 @@ struct ReaderView: View {
     }
 
     private func nextPage() {
-        if pageIndex < pages.count - 1 {
-            pageIndex += 1
-        } else if chapterIndex < chapters.count - 1 {
-            pendingPageTarget = .first
-            chapterIndex += 1
-        }
+        turnPage(direction: 1)
     }
 
     private func previousPage() {
-        if pageIndex > 0 {
-            pageIndex -= 1
-        } else if chapterIndex > 0 {
-            pendingPageTarget = .last
-            chapterIndex -= 1
+        turnPage(direction: -1)
+    }
+
+    private func turnPage(direction: Int) {
+        guard adjacentPageText(direction: direction) != nil
+                || canTurnPage(direction: direction) else { return }
+        if store.settings.pageAnimation == .slide {
+            guard !slideAnimating else { return }
+            finishSlide(direction: direction, commit: true)
+        } else {
+            commitTurnPage(direction: direction)
         }
+    }
+
+    private func canTurnPage(direction: Int) -> Bool {
+        if direction > 0 {
+            return pageIndex < pages.count - 1 || chapterIndex < chapters.count - 1
+        }
+        return pageIndex > 0 || chapterIndex > 0
+    }
+
+    /// 平移动画收尾：滑出整屏后提交翻页并复位偏移，
+    /// 新当前页与滑入的相邻页内容相同，复位不闪烁。
+    private func finishSlide(direction: Int, commit: Bool) {
+        let width = max(viewportWidth, contentSize.width)
+        slideAnimating = true
+        withAnimation(.easeInOut(duration: commit ? 0.25 : 0.2)) {
+            slideOffset = commit ? -CGFloat(direction) * width : 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (commit ? 0.26 : 0.21)) {
+            if commit {
+                commitTurnPage(direction: direction)
+            }
+            slideOffset = 0
+            slideAnimating = false
+        }
+    }
+
+    private func commitTurnPage(direction: Int) {
+        if direction > 0 {
+            if pageIndex < pages.count - 1 {
+                pageIndex += 1
+            } else if chapterIndex < chapters.count - 1 {
+                pendingPageTarget = .first
+                chapterIndex += 1
+            }
+        } else {
+            if pageIndex > 0 {
+                pageIndex -= 1
+            } else if chapterIndex > 0 {
+                pendingPageTarget = .last
+                chapterIndex -= 1
+            }
+        }
+    }
+
+    /// 仿真翻页手势完成后同步状态（页码/章节指示、进度随之更新）
+    private func commitCurlPage(chapter: Int, page: Int) {
+        guard chapters.indices.contains(chapter) else { return }
+        if chapter == chapterIndex {
+            pageIndex = page
+        } else {
+            pendingPageTarget = .page(page)
+            chapterIndex = chapter
+        }
+    }
+
+    /// 相邻页文本（可跨章），平移动画拖动时显示；无相邻页返回 nil
+    private func adjacentPageText(direction: Int) -> NSAttributedString? {
+        if direction > 0 {
+            if pages.indices.contains(pageIndex + 1) {
+                return pages[pageIndex + 1].text
+            }
+            if adjacentCacheChapter == chapterIndex {
+                return adjacentNextPages.first?.text
+            }
+            return nil
+        }
+        if pages.indices.contains(pageIndex - 1) {
+            return pages[pageIndex - 1].text
+        }
+        if adjacentCacheChapter == chapterIndex {
+            return adjacentPrevPages.last?.text
+        }
+        return nil
+    }
+
+    /// 预分页相邻章，供平移动画跨章拖动；仅平移动画时计算
+    private func refreshAdjacentPages() {
+        guard store.settings.pageAnimation == .slide,
+              isPageMode,
+              contentSize.width > 40, contentSize.height > 40,
+              chapters.indices.contains(chapterIndex) else {
+            adjacentPrevPages = []
+            adjacentNextPages = []
+            adjacentCacheChapter = -1
+            return
+        }
+        func paginateChapter(_ index: Int) -> [ReaderPage] {
+            guard chapters.indices.contains(index) else { return [] }
+            let chapter = chapters[index]
+            return ReaderPaginator.paginate(
+                chapterTitle: chapter.title,
+                content: chapter.content,
+                fontSize: store.settings.fontSize,
+                lineSpacing: store.settings.lineSpacing,
+                foreground: UIColor(palette.foreground),
+                size: contentSize
+            )
+        }
+        adjacentPrevPages = paginateChapter(chapterIndex - 1)
+        adjacentNextPages = paginateChapter(chapterIndex + 1)
+        adjacentCacheChapter = chapterIndex
     }
 
     // MARK: - 滚动模式
 
+    /// 连续滚动：已加载章节上下相接，滚到接近底部自动接下一章，
+    /// 滚到顶部自动接上一章；同时保留的章节数有上限，滚远的释放。
+    /// 当前章节由 scrollPosition 锚定的章节 id 决定，
+    /// 页脚/顶栏/进度/书签随实际所在章节更新。
     private func scrollContent(geo: GeometryProxy) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(currentChapter?.title ?? "")
-                    .font(.system(size: store.settings.fontSize + 4, weight: .bold))
-                    .foregroundColor(palette.foreground)
-                Text(ReaderPaginator.indentedText(currentChapter?.content ?? ""))
-                    .font(.system(size: store.settings.fontSize))
-                    .lineSpacing(store.settings.lineSpacing)
-                    .foregroundColor(palette.foreground)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, sideMargin)
-            .padding(.top, topTextInset(geo: geo) + 8)
-            .padding(.bottom, bottomTextInset(geo: geo) + 8)
-        }
-        .id(chapterIndex)
-        .simultaneousGesture(
-            SpatialTapGesture()
-                .onEnded { value in
-                    // 滚动模式只用中间区域切换工具栏
-                    let width = geo.size.width
-                    if value.location.x >= width / 3 && value.location.x <= width * 2 / 3 {
-                        showBars.toggle()
-                    } else if showBars {
-                        showBars = false
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if scrollLowerIndex > 0 {
+                        Color.clear
+                            .frame(height: 1)
+                            .onAppear { extendScrollUp(from: scrollLowerIndex) }
+                    }
+                    ForEach(loadedScrollIndices, id: \.self) { index in
+                        scrollChapterSection(index: index)
+                            .id(index)
+                    }
+                    if scrollUpperIndex < chapters.count - 1 {
+                        Color.clear
+                            .frame(height: 1)
+                            .onAppear { extendScrollDown(from: scrollUpperIndex) }
                     }
                 }
-        )
+            }
+            .scrollPosition(id: $scrollPositionID, anchor: .top)
+            .contentMargins(.top, topTextInset(geo: geo), for: .scrollContent)
+            .contentMargins(.bottom, bottomTextInset(geo: geo) + 8, for: .scrollContent)
+            .onAppear {
+                resetScrollRange(around: chapterIndex)
+                DispatchQueue.main.async {
+                    proxy.scrollTo(chapterIndex, anchor: .top)
+                }
+            }
+            .onChange(of: scrollJumpToken) { _, _ in
+                DispatchQueue.main.async {
+                    proxy.scrollTo(chapterIndex, anchor: .top)
+                }
+            }
+            .onChange(of: scrollPositionID) { _, newID in
+                // 滚动跨章：同步当前章节（进度保存走 chapterIndex 的 onChange）
+                if let newID, chapters.indices.contains(newID), newID != chapterIndex {
+                    chapterIndex = newID
+                }
+            }
+            .simultaneousGesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        // 滚动模式只用中间区域切换工具栏
+                        let width = geo.size.width
+                        if value.location.x >= width / 3 && value.location.x <= width * 2 / 3 {
+                            showBars.toggle()
+                        } else if showBars {
+                            showBars = false
+                        }
+                    }
+            )
+        }
+    }
+
+    private var loadedScrollIndices: [Int] {
+        guard !chapters.isEmpty else { return [] }
+        let lower = min(max(scrollLowerIndex, 0), chapters.count - 1)
+        let upper = min(max(scrollUpperIndex, lower), chapters.count - 1)
+        return Array(lower...upper)
+    }
+
+    private func scrollChapterSection(index: Int) -> some View {
+        let chapter = chapters[index]
+        return VStack(alignment: .leading, spacing: 18) {
+            if index > 0 {
+                Divider()
+                    .opacity(0.5)
+                    .padding(.bottom, 6)
+            }
+            Text(chapter.title)
+                .font(.system(size: store.settings.fontSize + 4, weight: .bold))
+                .foregroundColor(palette.foreground)
+            Text(ReaderPaginator.indentedText(chapter.content))
+                .font(.system(size: store.settings.fontSize))
+                .lineSpacing(store.settings.lineSpacing)
+                .foregroundColor(palette.foreground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, sideMargin)
+        .padding(.top, 24)
+        .padding(.bottom, 36)
+    }
+
+    /// 跳转/进入滚动模式时把加载范围重置到目标章附近
+    private func resetScrollRange(around index: Int) {
+        guard !chapters.isEmpty else { return }
+        let target = min(max(index, 0), chapters.count - 1)
+        scrollLowerIndex = max(0, target - 1)
+        scrollUpperIndex = min(chapters.count - 1, target + 1)
+        scrollPositionID = target
+    }
+
+    /// 滚到接近底部：接下一章；超过上限时释放最上面的远处章节
+    /// （scrollPosition 锚定当前章，裁剪不跳位）。
+    /// 若上方没有可释放的章节（锚定章就是最上面一章），
+    /// 本次不扩展，避免哨兵反复触发导致加载/裁剪循环。
+    private func extendScrollDown(from upper: Int) {
+        guard upper == scrollUpperIndex, upper < chapters.count - 1 else { return }
+        let anchor = scrollPositionID ?? chapterIndex
+        var newLower = scrollLowerIndex
+        let newUpper = upper + 1
+        while newUpper - newLower + 1 > maxLoadedScrollChapters, newLower < anchor {
+            newLower += 1
+        }
+        guard newUpper - newLower + 1 <= maxLoadedScrollChapters else { return }
+        scrollLowerIndex = newLower
+        scrollUpperIndex = newUpper
+    }
+
+    /// 滚到顶部：接上一章；超过上限时释放最下面的远处章节，
+    /// 下方无可释放时本次不扩展，理由同上。
+    private func extendScrollUp(from lower: Int) {
+        guard lower == scrollLowerIndex, lower > 0 else { return }
+        let anchor = scrollPositionID ?? chapterIndex
+        let newLower = lower - 1
+        var newUpper = scrollUpperIndex
+        while newUpper - newLower + 1 > maxLoadedScrollChapters, newUpper > anchor {
+            newUpper -= 1
+        }
+        guard newUpper - newLower + 1 <= maxLoadedScrollChapters else { return }
+        scrollLowerIndex = newLower
+        scrollUpperIndex = newUpper
     }
 
     // MARK: - 分页与尺寸
@@ -452,6 +788,7 @@ struct ReaderView: View {
     }
 
     private func updateContentSize(geo: GeometryProxy) {
+        viewportWidth = geo.size.width
         let width = geo.size.width - sideMargin * 2
         let height = geo.size.height - topTextInset(geo: geo) - bottomTextInset(geo: geo)
         let newSize = CGSize(width: max(width, 0), height: max(height, 0))
@@ -480,7 +817,15 @@ struct ReaderView: View {
             foreground: UIColor(palette.foreground),
             size: contentSize
         )
-        pageIndex = target == .last ? max(0, pages.count - 1) : 0
+        switch target {
+        case .first:
+            pageIndex = 0
+        case .last:
+            pageIndex = max(0, pages.count - 1)
+        case .page(let index):
+            pageIndex = min(max(index, 0), max(0, pages.count - 1))
+        }
+        refreshAdjacentPages()
     }
 
     private func repaginate(preservingOffset offset: Int) {
@@ -499,10 +844,19 @@ struct ReaderView: View {
         )
         pages = newPages
         pageIndex = newPages.lastIndex(where: { $0.startOffset <= offset }) ?? 0
+        refreshAdjacentPages()
     }
 
     private func jumpToChapter(_ index: Int) {
         guard chapters.indices.contains(index) else { return }
+        if !isPageMode {
+            // 滚动模式：重置加载范围到目标章并滚到章首
+            resetScrollRange(around: index)
+            pendingPageTarget = .first
+            chapterIndex = index
+            scrollJumpToken += 1
+            return
+        }
         if index == chapterIndex {
             pageIndex = 0
             return
@@ -620,5 +974,218 @@ struct ReaderView: View {
             excerpt = chapter.content
         }
         store.toggleBookmark(book: book, chapter: chapter, excerpt: excerpt)
+    }
+}
+
+// MARK: - 仿真翻页（UIPageViewController pageCurl）
+
+/// 单页的 hosting controller，携带自己是哪一章第几页，
+/// dataSource 据此给出前后页，delegate 据此回同步状态。
+private final class CurlPageHostingController: UIHostingController<CurlPageView> {
+    var chapterIndex: Int = 0
+    var pageIndex: Int = 0
+}
+
+/// 卷页中的单页：不透明背景（卷起时不透出下层）+ 现有单页文本视图，
+/// 边距与分页尺寸和其它翻页动画完全一致。
+private struct CurlPageView: View {
+    var text: NSAttributedString
+    var contentSize: CGSize
+    var sideMargin: CGFloat
+    var topInset: CGFloat
+    var background: Color
+    var backgroundImageData: Data?
+    var backgroundImageOpacity: Double
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            background
+            if let backgroundImageData,
+               let image = UIImage(data: backgroundImageData) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity(backgroundImageOpacity)
+                    .clipped()
+            }
+            ReaderPageTextView(text: text)
+                .frame(width: contentSize.width, height: contentSize.height, alignment: .topLeading)
+                .padding(.horizontal, sideMargin)
+                .padding(.top, topInset)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .ignoresSafeArea()
+    }
+}
+
+/// UIPageViewController 包装：pageCurl 过渡，自带左右点按与拖动卷页手势。
+/// 分页在 Coordinator 内按需计算并缓存（跨章前后页都可取），
+/// 字号/行距/主题/尺寸变化时签名改变，缓存失效并重建当前页。
+private struct PageCurlView: UIViewControllerRepresentable {
+    var bookID: UUID
+    var chapters: [Chapter]
+    var chapterIndex: Int
+    var pageIndex: Int
+    var contentSize: CGSize
+    var sideMargin: CGFloat
+    var topInset: CGFloat
+    var fontSize: Double
+    var lineSpacing: Double
+    var foreground: UIColor
+    var background: Color
+    var backgroundImageData: Data?
+    var backgroundImageOpacity: Double
+    var onPageChanged: (Int, Int) -> Void
+
+    /// 排版参数签名：任一变化都需重新分页
+    var layoutSignature: String {
+        "\(bookID.uuidString)|\(chapters.count)|\(fontSize)|\(lineSpacing)"
+            + "|\(Int(contentSize.width))x\(Int(contentSize.height))"
+            + "|\(foreground.description)"
+            + "|\(backgroundImageData?.count ?? 0)|\(backgroundImageOpacity)"
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(
+            transitionStyle: .pageCurl,
+            navigationOrientation: .horizontal,
+            options: nil
+        )
+        controller.isDoubleSided = false
+        controller.dataSource = context.coordinator
+        controller.delegate = context.coordinator
+        controller.view.backgroundColor = .clear
+        if let page = context.coordinator.makePage(chapter: chapterIndex, page: pageIndex) {
+            controller.setViewControllers([page], direction: .forward, animated: false)
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        let coordinator = context.coordinator
+        let signatureChanged = coordinator.layoutSignature != layoutSignature
+        coordinator.parent = self
+        if signatureChanged {
+            coordinator.layoutSignature = layoutSignature
+            coordinator.pageCache.removeAll()
+        }
+        // 卷页手势进行中不干预，等 delegate 回同步后再对齐
+        guard !coordinator.isTransitioning else { return }
+        let current = controller.viewControllers?.first as? CurlPageHostingController
+        if signatureChanged
+            || current?.chapterIndex != chapterIndex
+            || current?.pageIndex != pageIndex {
+            if let page = coordinator.makePage(chapter: chapterIndex, page: pageIndex) {
+                controller.setViewControllers([page], direction: .forward, animated: false)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: PageCurlView
+        var layoutSignature: String
+        var pageCache: [Int: [ReaderPage]] = [:]
+        var isTransitioning = false
+
+        init(parent: PageCurlView) {
+            self.parent = parent
+            self.layoutSignature = parent.layoutSignature
+        }
+
+        private func pages(forChapter index: Int) -> [ReaderPage] {
+            if let cached = pageCache[index] { return cached }
+            guard parent.chapters.indices.contains(index),
+                  parent.contentSize.width > 40, parent.contentSize.height > 40 else {
+                return []
+            }
+            // 缓存上限：只保留最近用到的几章
+            if pageCache.count >= 5 {
+                pageCache.removeAll()
+            }
+            let chapter = parent.chapters[index]
+            let pages = ReaderPaginator.paginate(
+                chapterTitle: chapter.title,
+                content: chapter.content,
+                fontSize: parent.fontSize,
+                lineSpacing: parent.lineSpacing,
+                foreground: parent.foreground,
+                size: parent.contentSize
+            )
+            pageCache[index] = pages
+            return pages
+        }
+
+        func makePage(chapter: Int, page: Int) -> CurlPageHostingController? {
+            let chapterPages = pages(forChapter: chapter)
+            guard chapterPages.indices.contains(page) else { return nil }
+            let hosting = CurlPageHostingController(rootView: CurlPageView(
+                text: chapterPages[page].text,
+                contentSize: parent.contentSize,
+                sideMargin: parent.sideMargin,
+                topInset: parent.topInset,
+                background: parent.background,
+                backgroundImageData: parent.backgroundImageData,
+                backgroundImageOpacity: parent.backgroundImageOpacity
+            ))
+            hosting.chapterIndex = chapter
+            hosting.pageIndex = page
+            hosting.view.backgroundColor = .clear
+            return hosting
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let current = viewController as? CurlPageHostingController else { return nil }
+            if current.pageIndex > 0 {
+                return makePage(chapter: current.chapterIndex, page: current.pageIndex - 1)
+            }
+            let previousChapter = current.chapterIndex - 1
+            let previousPages = pages(forChapter: previousChapter)
+            guard !previousPages.isEmpty else { return nil }
+            return makePage(chapter: previousChapter, page: previousPages.count - 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let current = viewController as? CurlPageHostingController else { return nil }
+            let currentPages = pages(forChapter: current.chapterIndex)
+            if current.pageIndex < currentPages.count - 1 {
+                return makePage(chapter: current.chapterIndex, page: current.pageIndex + 1)
+            }
+            let nextChapter = current.chapterIndex + 1
+            guard !pages(forChapter: nextChapter).isEmpty else { return nil }
+            return makePage(chapter: nextChapter, page: 0)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            willTransitionTo pendingViewControllers: [UIViewController]
+        ) {
+            isTransitioning = true
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            isTransitioning = false
+            guard completed,
+                  let current = pageViewController.viewControllers?.first
+                    as? CurlPageHostingController else { return }
+            if current.chapterIndex != parent.chapterIndex
+                || current.pageIndex != parent.pageIndex {
+                parent.onPageChanged(current.chapterIndex, current.pageIndex)
+            }
+        }
     }
 }

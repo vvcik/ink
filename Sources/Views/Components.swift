@@ -166,6 +166,20 @@ struct ReaderSettingsForm: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
+            Section {
+                Picker("翻页动画", selection: pageAnimationBinding) {
+                    ForEach(ReaderPageAnimation.allCases, id: \.self) { animation in
+                        Text(animation.displayName).tag(animation)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(store.settings.pageMode != .page)
+            } header: {
+                Text("翻页动画")
+            } footer: {
+                Text("仅翻页方式为「翻页」时生效：左右平移可跟手拖动，仿真翻页是卷页效果。")
+            }
             Section("字号 \(Int(store.settings.fontSize))") {
                 Slider(value: fontSizeBinding, in: 14...30, step: 1)
             }
@@ -303,6 +317,13 @@ struct ReaderSettingsForm: View {
         Binding(
             get: { store.settings.pageMode },
             set: { store.settings.pageMode = $0 }
+        )
+    }
+
+    private var pageAnimationBinding: Binding<ReaderPageAnimation> {
+        Binding(
+            get: { store.settings.pageAnimation },
+            set: { store.settings.pageAnimation = $0 }
         )
     }
 
