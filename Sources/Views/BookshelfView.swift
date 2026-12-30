@@ -68,7 +68,9 @@ struct BookshelfView: View {
             ReaderView(
                 bookID: target.bookID,
                 startChapterIndex: target.chapterIndex,
-                startPageIndex: target.pageIndex
+                startPageIndex: target.pageIndex,
+                // 打开时已用无动画事务呈现，阅读页立即淡入
+                presentationAnimated: false
             )
         }
         .sheet(isPresented: $showingImporter) {
@@ -225,13 +227,18 @@ struct BookshelfView: View {
         }
     }
 
-    /// 点书直接阅读：恢复上次章节与页码
+    /// 点书直接阅读：恢复上次章节与页码。
+    /// 无动画事务呈现，关掉系统从下往上滑入，改由阅读页淡入。
     private func openBook(_ book: Book) {
-        readingTarget = ReaderTarget(
-            bookID: book.id,
-            chapterIndex: book.lastReadChapterIndex,
-            pageIndex: book.lastReadPageIndex
-        )
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            readingTarget = ReaderTarget(
+                bookID: book.id,
+                chapterIndex: book.lastReadChapterIndex,
+                pageIndex: book.lastReadPageIndex
+            )
+        }
     }
 
     private func bookMeta(_ book: Book) -> String {

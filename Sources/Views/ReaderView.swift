@@ -10,6 +10,16 @@ struct ReaderView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     var bookID: UUID
+    /// 呈现时系统是否带默认滑入动画：书架点书已用无动画事务呈现，
+    /// 传 false 立即淡入；冷启动继续阅读走默认呈现动画，
+    /// 内容先保持透明、等滑入结束再淡入，避免看到从下往上滑。
+    var presentationAnimated: Bool = true
+
+    /// 打开/关闭阅读页的淡入淡出（不用系统从下往上滑入）
+    @State private var contentOpacity: Double = 0
+    @State private var contentScale: CGFloat = 0.98
+    @State private var didFadeIn = false
+    @State private var isClosing = false
 
     @State private var chapterIndex: Int
     @State private var pageIndex: Int = 0
@@ -55,8 +65,14 @@ struct ReaderView: View {
         case page(Int)
     }
 
-    init(bookID: UUID, startChapterIndex: Int, startPageIndex: Int = 0) {
+    init(
+        bookID: UUID,
+        startChapterIndex: Int,
+        startPageIndex: Int = 0,
+        presentationAnimated: Bool = true
+    ) {
         self.bookID = bookID
+        self.presentationAnimated = presentationAnimated
         _chapterIndex = State(initialValue: startChapterIndex)
         _pageIndex = State(initialValue: max(0, startPageIndex))
         // 首次分页落到上次的页（分页时自动夹回有效范围）
@@ -75,95 +91,115 @@ struct ReaderView: View {
     private var isPageMode: Bool { store.settings.pageMode == .page }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                ReaderBackgroundView()
-                    .ignoresSafeArea()
+        ZStack {
+            GeometryReader { geo in
+                ZStack {
+                    ReaderBackgroundView()
+                        .ignoresSafeArea()
 
-                if chapters.isEmpty {
-                    emptyState
-                } else if isPageMode {
-                    pageContent(geo: geo)
-                } else {
-                    scrollContent(geo: geo)
-                }
-
-                // 左上角当前章节名：工具栏显示时顶栏已有书名，
-                // 章节名隐藏避免重叠；收起工具栏时常驻显示。
-                if !showBars && !chapters.isEmpty && store.settings.showChapterHeader {
-                    chapterHeaderBar(geo: geo)
-                }
-
-                if !showBars && !chapters.isEmpty && store.settings.showFooter {
-                    footerBar(geo: geo)
-                }
-
-                if showBars {
-                    VStack(spacing: 0) {
-                        headerBar(geo: geo)
-                        Spacer()
-                        if activePanel != .none {
-                            Group {
-                                switch activePanel {
-                                case .color:
-                                    ReaderColorPanel()
-                                case .font:
-                                    ReaderFontPanel()
-                                default:
-                                    ReaderSettingsPanel()
-                                }
-                            }
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                        bottomBar(geo: geo)
+                    if chapters.isEmpty {
+                        emptyState
+                    } else if isPageMode {
+                        pageContent(geo: geo)
+                    } else {
+                        scrollContent(geo: geo)
                     }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .transition(.opacity)
+
+                    // 左上角当前章节名：工具栏显示时顶栏已有书名，
+                    // 章节名隐藏避免重叠；收起工具栏时常驻显示。
+                    if !showBars && !chapters.isEmpty && store.settings.showChapterHeader {
+                        chapterHeaderBar(geo: geo)
+                    }
+
+                    if !showBars && !chapters.isEmpty && store.settings.showFooter {
+                        footerBar(geo: geo)
+                    }
+
+                    if showBars {
+                        VStack(spacing: 0) {
+                            headerBar(geo: geo)
+                            Spacer()
+                            if activePanel != .none {
+                                Group {
+                                    switch activePanel {
+                                    case .color:
+                                        ReaderColorPanel()
+                                    case .font:
+                                        ReaderFontPanel()
+                                    default:
+                                        ReaderSettingsPanel()
+                                    }
+                                }
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                            bottomBar(geo: geo)
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .transition(.opacity)
+                    }
+                }
+                // 锁死根容器为屏宽屏高，任何子视图尺寸异常都不能
+                // 把工具栏挤出屏幕。
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+                .onAppear {
+                    _ = store.chapters(for: bookID)
+                    if !chapters.isEmpty {
+                        chapterIndex = min(max(chapterIndex, 0), chapters.count - 1)
+                        store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: pageIndex)
+                    }
+                    applyKeepScreenOn()
+                    sliderChapter = Double(chapterIndex)
+                    updateContentSize(geo: geo)
+                    // 宋体/仿宋是 iOS 可下载字体，未下载时先请求，
+                    // 下载完成靠通知重新分页（见下方 onReceive）。
+                    store.settings.fontFamily.ensureDownloaded()
+                    fadeInIfNeeded()
+                }
+                .onChange(of: geo.size) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                // 左上角章节名显隐可能改变正文顶部预留，需重算尺寸并重新分页
+                .onChange(of: store.settings.showChapterHeader) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                // 页脚显隐/字号改变正文可用高度，需重算尺寸并重新分页
+                .onChange(of: store.settings.showFooter) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                .onChange(of: store.settings.footerFontSize) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                // 边距改变正文可用宽高，需重算尺寸并重新分页（保持阅读位置）
+                .onChange(of: store.settings.sideMargin) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                .onChange(of: store.settings.topMargin) { _, _ in
+                    updateContentSize(geo: geo)
+                }
+                .onChange(of: store.settings.bottomMargin) { _, _ in
+                    updateContentSize(geo: geo)
                 }
             }
-            // 锁死根容器为屏宽屏高，任何子视图尺寸异常都不能
-            // 把工具栏挤出屏幕。
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
-            .onAppear {
-                _ = store.chapters(for: bookID)
-                if !chapters.isEmpty {
-                    chapterIndex = min(max(chapterIndex, 0), chapters.count - 1)
-                    store.updateProgress(bookID: bookID, chapterIndex: chapterIndex, pageIndex: pageIndex)
-                }
-                applyKeepScreenOn()
-                sliderChapter = Double(chapterIndex)
-                updateContentSize(geo: geo)
-                // 宋体/仿宋是 iOS 可下载字体，未下载时先请求，
-                // 下载完成靠通知重新分页（见下方 onReceive）。
-                store.settings.fontFamily.ensureDownloaded()
-            }
-            .onChange(of: geo.size) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            // 左上角章节名显隐可能改变正文顶部预留，需重算尺寸并重新分页
-            .onChange(of: store.settings.showChapterHeader) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            // 页脚显隐/字号改变正文可用高度，需重算尺寸并重新分页
-            .onChange(of: store.settings.showFooter) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            .onChange(of: store.settings.footerFontSize) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            // 边距改变正文可用宽高，需重算尺寸并重新分页（保持阅读位置）
-            .onChange(of: store.settings.sideMargin) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            .onChange(of: store.settings.topMargin) { _, _ in
-                updateContentSize(geo: geo)
-            }
-            .onChange(of: store.settings.bottomMargin) { _, _ in
-                updateContentSize(geo: geo)
+            .ignoresSafeArea()
+
+            // 目录 / 书签：全屏淡入淡出覆盖层，不再用 sheet 从下往上滑入。
+            // 放在 ignoresSafeArea 之外，导航栏正常避开状态栏。
+            if showingTOC {
+                tocSheet
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemBackground).ignoresSafeArea())
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .zIndex(10)
             }
         }
-        .ignoresSafeArea()
+        // 打开淡入 / 关闭淡出（轻微缩放），呈现背景透明，
+        // 淡入淡出时能看到底下的书架，不闪黑。
+        .opacity(contentOpacity)
+        .scaleEffect(contentScale)
+        // 淡入完成前不接收触摸，避免透明状态下误触翻页/工具栏
+        .allowsHitTesting(contentOpacity == 1)
+        .presentationBackground(.clear)
         .statusBarHidden(!showBars)
         .animation(.easeInOut(duration: 0.2), value: showBars)
         .animation(.easeInOut(duration: 0.25), value: activePanel)
@@ -205,8 +241,41 @@ struct ReaderView: View {
         .onChange(of: showBars) { _, visible in
             if !visible { activePanel = .none }
         }
-        .sheet(isPresented: $showingTOC) { tocSheet }
 
+    }
+
+    // MARK: - 打开 / 关闭动画（淡入淡出，不从下往上滑）
+
+    /// 打开阅读页淡入。呈现带系统滑入动画时（冷启动继续阅读），
+    /// 内容先保持透明，等滑入结束再淡入，用户只看到淡入。
+    private func fadeInIfNeeded() {
+        guard !didFadeIn else { return }
+        didFadeIn = true
+        let delay: TimeInterval = presentationAnimated ? 0.38 : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard !isClosing else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                contentOpacity = 1
+                contentScale = 1
+            }
+        }
+    }
+
+    /// 关闭阅读页：先淡出，再无动画地 dismiss，不向下滑出。
+    private func closeReader() {
+        guard !isClosing else { return }
+        isClosing = true
+        withAnimation(.easeInOut(duration: 0.25)) {
+            contentOpacity = 0
+            contentScale = 0.98
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                dismiss()
+            }
+        }
     }
 
     // MARK: - 安全区
@@ -249,7 +318,7 @@ struct ReaderView: View {
     private func headerBar(geo: GeometryProxy) -> some View {
         HStack(spacing: 8) {
             Button {
-                dismiss()
+                closeReader()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.body.weight(.semibold))
@@ -331,9 +400,11 @@ struct ReaderView: View {
             }
             HStack(spacing: 0) {
                 barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
-                    activePanel = .none
-                    tocShowsBookmarks = false
-                    showingTOC = true
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        activePanel = .none
+                        tocShowsBookmarks = false
+                        showingTOC = true
+                    }
                 }
                 barButton(title: "颜色", icon: "paintpalette", disabled: false) {
                     activePanel = activePanel == .color ? .none : .color
@@ -502,7 +573,7 @@ struct ReaderView: View {
             Text(book == nil ? "书籍不存在" : "这本书没有章节内容")
                 .font(.subheadline)
                 .foregroundColor(palette.secondary)
-            Button("返回") { dismiss() }
+            Button("返回") { closeReader() }
                 .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1077,7 +1148,11 @@ struct ReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingTOC = false }
+                    Button("完成") {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showingTOC = false
+                        }
+                    }
                 }
             }
         }
@@ -1088,7 +1163,9 @@ struct ReaderView: View {
             List(chapters) { chapter in
                 Button {
                     jumpToChapter(chapter.index)
-                    showingTOC = false
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showingTOC = false
+                    }
                 } label: {
                     HStack {
                         Text(chapter.title)
@@ -1124,7 +1201,9 @@ struct ReaderView: View {
                 ForEach(bookmarks) { bookmark in
                     Button {
                         jumpToChapter(bookmark.chapterIndex)
-                        showingTOC = false
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showingTOC = false
+                        }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(bookmark.chapterTitle)
