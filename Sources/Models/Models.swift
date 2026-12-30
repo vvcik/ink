@@ -90,19 +90,73 @@ enum ReaderTheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// 阅读字体：宋体/仿宋用 iOS 系统字体。
-/// 实际 UIFont 解析见 ReaderFont.swift。
-enum ReaderFontFamily: String, Codable, CaseIterable, Sendable {
+/// 阅读字体：内置系统/华康苹方/宋体/仿宋，外加用户导入的自定义字体。
+/// 实际 UIFont 解析与导入管理见 ReaderFont.swift。
+/// 自定义字体以 PostScript 名标识，持久化为 "custom:<PostScript名>"；
+/// 字体文件被删/注册失败时解析回退系统字体，不丢设置。
+enum ReaderFontFamily: Codable, Hashable, Sendable {
     case system         // 系统默认
-    case songti         // 宋体（系统 Songti SC）
-    case fangsong       // 仿宋（系统 STFangsong）
+    case pingfang       // 华康苹方（系统 PingFang SC）
+    case songti         // 宋体（系统 Songti SC，可下载字体）
+    case fangsong       // 仿宋（系统 STFangsong，可下载字体）
+    case custom(String) // 用户导入字体，关联值为 PostScript 名
+
+    /// 旧版内置字体清单（设置页字体一节仍遍历它，保持原样；
+    /// 阅读页字体面板单独列全四款内置 + 自定义字体）。
+    static var allCases: [ReaderFontFamily] {
+        [.system, .songti, .fangsong]
+    }
 
     var displayName: String {
         switch self {
         case .system: return "系统"
+        case .pingfang: return "华康苹方"
         case .songti: return "宋体"
         case .fangsong: return "仿宋"
+        // 自定义字体的友好名在导入元数据里，面板显示时覆盖；
+        // 这里回退 PostScript 名，保证任何地方都有可读文本。
+        case .custom(let name): return name
         }
+    }
+
+    /// 持久化标识，与旧版本存的字符串兼容
+    /// （旧值 system/songti/fangsong 不变）。
+    var rawValue: String {
+        switch self {
+        case .system: return "system"
+        case .pingfang: return "pingfang"
+        case .songti: return "songti"
+        case .fangsong: return "fangsong"
+        case .custom(let name): return "custom:\(name)"
+        }
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "system": self = .system
+        case "pingfang": self = .pingfang
+        case "songti": self = .songti
+        case "fangsong": self = .fangsong
+        default:
+            let prefix = "custom:"
+            guard rawValue.hasPrefix(prefix), rawValue.count > prefix.count else {
+                return nil
+            }
+            self = .custom(String(rawValue.dropFirst(prefix.count)))
+        }
+    }
+
+    // Codable 存单个字符串（rawValue），与旧 settings.json 格式一致；
+    // 未知值回退系统字体，不让整份设置解码失败。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = ReaderFontFamily(rawValue: raw) ?? .system
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 

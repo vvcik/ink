@@ -133,7 +133,7 @@ struct ReaderView: View {
                                     case .color:
                                         ReaderColorPanel()
                                     case .font:
-                                        ReaderFontPanel()
+                                        InkFontPanel()
                                     default:
                                         ReaderSettingsPanel()
                                     }
@@ -161,6 +161,8 @@ struct ReaderView: View {
                     updateContentSize(geo: geo)
                     // 宋体/仿宋是 iOS 可下载字体，未下载时先请求，
                     // 下载完成靠通知重新分页（见下方 onReceive）。
+                    // 用户导入的自定义字体先注册，分页首帧就能取到。
+                    ImportedFontStore.shared.registerAll()
                     store.settings.fontFamily.ensureDownloaded()
                     fadeInIfNeeded()
                 }
