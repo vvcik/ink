@@ -125,7 +125,6 @@ struct BookCoverView: View {
 struct AppSettingsForm: View {
     @EnvironmentObject private var store: LibraryStore
     @ObservedObject private var webdav = WebDAVSyncManager.shared
-    @State private var webdavMessage: String? = nil
 
     var body: some View {
         Form {
@@ -139,7 +138,69 @@ struct AppSettingsForm: View {
             } footer: {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
+            // 同步一级只放自动同步开关与二级入口，账号等细节在二级页面。
             Section {
+                Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
+                NavigationLink {
+                    SyncSettingsForm()
+                } label: {
+                    HStack {
+                        Text("同步设置")
+                        Spacer()
+                        Text(webdav.isConfigured ? "已配置" : "未配置")
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } header: {
+                Text("同步")
+            } footer: {
+                Text("自动同步在启动、退到后台、阅读进度变化后触发。")
+            }
+        }
+    }
+
+    private var resumeOnLaunchBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.resumeOnLaunch },
+            set: { store.settings.resumeOnLaunch = $0 }
+        )
+    }
+
+    private var keepScreenOnBinding: Binding<Bool> {
+        Binding(
+            get: { store.settings.keepScreenOn },
+            set: { store.settings.keepScreenOn = $0 }
+        )
+    }
+}
+
+/// 同步二级页面：账号配置、复制/粘贴、测试/立即同步、强制覆盖。
+/// 远程目录不在界面显示：内部用已保存目录（默认 book），
+/// 复制/粘贴配置仍包含目录字段。
+struct SyncSettingsForm: View {
+    @ObservedObject private var webdav = WebDAVSyncManager.shared
+    @State private var alert: SyncAlert? = nil
+    /// 正在执行的强制覆盖方向（转圈只出现在被点的键上）
+    @State private var activeOverwrite: ForceOverwriteDirection? = nil
+
+    private enum SyncAlert: Identifiable {
+        case message(String)
+        case confirmCloudOverwrite
+        case confirmLocalOverwrite
+
+        var id: String {
+            switch self {
+            case .message(let text): return "message-\(text)"
+            case .confirmCloudOverwrite: return "confirm-cloud"
+            case .confirmLocalOverwrite: return "confirm-local"
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
                 TextField("服务器地址，如 https://dav.jianguoyun.com/dav/",
                           text: $webdav.serverURL)
                     .keyboardType(.URL)
@@ -149,23 +210,21 @@ struct AppSettingsForm: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("密码（坚果云填应用密码）", text: $webdav.password)
-                // 远程目录不在界面显示：内部用已保存目录（默认 book），
-                // 复制/粘贴配置仍包含目录字段。
                 HStack(spacing: 12) {
                     syncActionButton("复制同步配置") {
                         if let text = webdav.exportConfigText() {
                             UIPasteboard.general.string = text
-                            webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
+                            alert = .message("同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。")
                         } else {
-                            webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
+                            alert = .message("请先填写服务器地址和账号，再复制同步配置。")
                         }
                     }
                     syncActionButton("粘贴同步配置") {
                         if let text = UIPasteboard.general.string,
                            let message = webdav.importConfigText(text) {
-                            webdavMessage = message
+                            alert = .message(message)
                         } else {
-                            webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
+                            alert = .message("剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。")
                         }
                     }
                 }
@@ -179,23 +238,23 @@ struct AppSettingsForm: View {
                         guard !webdav.isTesting, !webdav.isSyncing, webdav.isConfigured else { return }
                         Task { @MainActor in
                             do {
-                                webdavMessage = try await webdav.testConnection()
+                                alert = .message(try await webdav.testConnection())
                             } catch {
-                                webdavMessage = error.localizedDescription
+                                alert = .message(error.localizedDescription)
                             }
                         }
                     }
                     .allowsHitTesting(!webdav.isTesting && !webdav.isSyncing && webdav.isConfigured)
                     syncActionButton("立即同步",
-                                     isLoading: webdav.isSyncing,
+                                     isLoading: webdav.isSyncing && activeOverwrite == nil,
                                      isDimmed: !webdav.isConfigured)
                     {
                         guard !webdav.isSyncing, !webdav.isTesting, webdav.isConfigured else { return }
                         Task { @MainActor in
                             do {
-                                webdavMessage = try await webdav.syncNow()
+                                alert = .message(try await webdav.syncNow())
                             } catch {
-                                webdavMessage = error.localizedDescription
+                                alert = .message(error.localizedDescription)
                             }
                         }
                     }
@@ -217,22 +276,84 @@ struct AppSettingsForm: View {
             } header: {
                 Text("WebDAV 同步")
             } footer: {
-                Text("同步书架、阅读进度、书签、阅读设置和书籍内容到云端（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
+                Text("同步书架、阅读进度、书签、阅读设置和书籍内容到云端。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
+            }
+            Section {
+                HStack(spacing: 12) {
+                    syncActionButton("云端覆盖本地",
+                                     isLoading: activeOverwrite == .cloudToLocal,
+                                     isDimmed: !webdav.isConfigured,
+                                     isDestructive: true)
+                    {
+                        guard !webdav.isSyncing, !webdav.isTesting, webdav.isConfigured else { return }
+                        alert = .confirmCloudOverwrite
+                    }
+                    .allowsHitTesting(!webdav.isSyncing && !webdav.isTesting && webdav.isConfigured)
+                    syncActionButton("本地覆盖云端",
+                                     isLoading: activeOverwrite == .localToCloud,
+                                     isDimmed: !webdav.isConfigured,
+                                     isDestructive: true)
+                    {
+                        guard !webdav.isSyncing, !webdav.isTesting, webdav.isConfigured else { return }
+                        alert = .confirmLocalOverwrite
+                    }
+                    .allowsHitTesting(!webdav.isSyncing && !webdav.isTesting && webdav.isConfigured)
+                }
+            } header: {
+                Text("强制覆盖")
+            } footer: {
+                Text("不做合并，整份替换：云端覆盖本地会删掉本地独有的书；本地覆盖云端会删掉云端独有的书。操作不可撤销，执行前会再次确认。")
             }
         }
-        .alert("WebDAV 同步", isPresented: webdavMessageBinding) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(webdavMessage ?? "")
+        .navigationTitle("同步设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(item: $alert) { item in
+            switch item {
+            case .message(let text):
+                return Alert(title: Text("WebDAV 同步"),
+                             message: Text(text),
+                             dismissButton: .default(Text("好")))
+            case .confirmCloudOverwrite:
+                return Alert(
+                    title: Text("云端覆盖本地？"),
+                    message: Text("将以云端数据完全替换本地书架、阅读进度、书签和阅读设置，本地独有的书会被删除。此操作不可撤销。"),
+                    primaryButton: .destructive(Text("覆盖本地")) {
+                        startOverwrite(.cloudToLocal)
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            case .confirmLocalOverwrite:
+                return Alert(
+                    title: Text("本地覆盖云端？"),
+                    message: Text("将以本地数据完全替换云端书架、阅读进度、书签和阅读设置，云端独有的书会被删除。此操作不可撤销。"),
+                    primaryButton: .destructive(Text("覆盖云端")) {
+                        startOverwrite(.localToCloud)
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            }
         }
     }
 
+    private func startOverwrite(_ direction: ForceOverwriteDirection) {
+        guard activeOverwrite == nil else { return }
+        activeOverwrite = direction
+        Task { @MainActor in
+            do {
+                alert = .message(try await webdav.forceOverwrite(direction: direction))
+            } catch {
+                alert = .message(error.localizedDescription)
+            }
+            activeOverwrite = nil
+        }
+    }
 
-    /// 同步节左右双键：每键独立圆角底、独立点击区与高亮，
+    /// 同步左右双键：每键独立圆角底、独立点击区与高亮，
     /// borderless 避开 Form 整行点击联动；转圈只在被点的键上。
     private func syncActionButton(_ title: String,
                                   isLoading: Bool = false,
                                   isDimmed: Bool = false,
+                                  isDestructive: Bool = false,
                                   action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -244,34 +365,13 @@ struct AppSettingsForm: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .background(Color.accentColor.opacity(0.12))
+            .background((isDestructive ? Color.red : Color.accentColor).opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.borderless)
-        .foregroundColor(.accentColor)
+        .foregroundColor(isDestructive ? .red : .accentColor)
         .opacity(isDimmed ? 0.35 : 1)
-    }
-
-    private var webdavMessageBinding: Binding<Bool> {
-        Binding(
-            get: { webdavMessage != nil },
-            set: { if !$0 { webdavMessage = nil } }
-        )
-    }
-
-    private var resumeOnLaunchBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.resumeOnLaunch },
-            set: { store.settings.resumeOnLaunch = $0 }
-        )
-    }
-
-    private var keepScreenOnBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.keepScreenOn },
-            set: { store.settings.keepScreenOn = $0 }
-        )
     }
 }
 

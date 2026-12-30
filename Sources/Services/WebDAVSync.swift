@@ -158,6 +158,7 @@ enum WebDAVSyncError: LocalizedError {
     case notConfigured
     case invalidServerURL
     case alreadySyncing
+    case remoteEmpty
     case http(status: Int, action: String)
     case network(String)
     case invalidRemoteData(String)
@@ -170,6 +171,8 @@ enum WebDAVSyncError: LocalizedError {
             return "服务器地址无效，请检查格式（如 https://dav.jianguoyun.com/dav/）"
         case .alreadySyncing:
             return "正在同步中，请稍候"
+        case .remoteEmpty:
+            return "云端没有同步数据（无清单或清单为空），未做任何覆盖，本地数据保持不变"
         case .http(let status, let action):
             switch status {
             case 401, 403:
@@ -253,6 +256,14 @@ struct WebDAVClient {
             return error.localizedDescription
         }
     }
+}
+
+/// 强制覆盖方向（不做合并，整份替换）。
+enum ForceOverwriteDirection {
+    /// 以云端为准完全替换本地，本地独有的书删除
+    case cloudToLocal
+    /// 以本地为准完全覆盖云端，云端独有的书删除
+    case localToCloud
 }
 
 // MARK: - 同步管理器
@@ -465,15 +476,28 @@ final class WebDAVSyncManager: ObservableObject {
         return try await runSync(manual: true)
     }
 
-    private func runSync(manual: Bool) async throws -> String {
-        if isSyncing {
-            syncAgainRequested = true
+    /// 强制覆盖（界面已二次确认）：失败抛错由界面明确提示。
+    func forceOverwrite(direction: ForceOverwriteDirection) async throws -> String {
+        debounceTask?.cancel()
+        return try await runSync(manual: true, overwrite: direction)
+    }
+
+    private func runSync(manual: Bool,
+                         overwrite: ForceOverwriteDirection? = nil) async throws -> String {
+        if isSyncing || isTesting {
             if manual { throw WebDAVSyncError.alreadySyncing }
+            syncAgainRequested = true
             return ""
         }
         isSyncing = true
         defer { isSyncing = false }
         do {
+            if let overwrite {
+                // 覆盖期间的自动同步请求直接丢弃：覆盖后基线已对齐，
+                // 不再补跑合并，免得把刚覆盖掉的旧数据带回来
+                syncAgainRequested = false
+                return try await performForceOverwrite(direction: overwrite)
+            }
             var summary = try await performSync()
             // 同步期间又有变更：再跑一轮把最新状态推上去
             if syncAgainRequested {
@@ -484,7 +508,7 @@ final class WebDAVSyncManager: ObservableObject {
         } catch {
             syncAgainRequested = false
             // 自动同步失败静默：只记状态，不弹窗
-            lastStatus = "同步失败：\(error.localizedDescription)"
+            lastStatus = "\(overwrite == nil ? "同步" : "覆盖")失败：\(error.localizedDescription)"
             lastSyncSucceeded = false
             state.lastStatus = lastStatus
             state.lastSyncSucceeded = false
@@ -791,6 +815,311 @@ final class WebDAVSyncManager: ObservableObject {
         state.lastSyncSucceeded = true
         persistState()
         return summary
+    }
+
+    // MARK: 强制覆盖（不合并，整份替换）
+
+    private func performForceOverwrite(direction: ForceOverwriteDirection) async throws -> String {
+        guard let store else { throw WebDAVSyncError.notConfigured }
+        let client = try makeClient()
+        let rootURL = remoteRootURL(client: client)
+        let booksURL = rootURL.appendingPathComponent("books", isDirectory: true)
+        let manifestURL = rootURL.appendingPathComponent("sync.json")
+
+        // 退到后台也尽量跑完
+        var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "WebDAVOverwrite") {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+
+        switch direction {
+        case .cloudToLocal:
+            return try await overwriteLocalWithCloud(
+                store: store, client: client, booksURL: booksURL, manifestURL: manifestURL)
+        case .localToCloud:
+            return try await overwriteCloudWithLocal(
+                store: store, client: client, rootURL: rootURL,
+                booksURL: booksURL, manifestURL: manifestURL)
+        }
+    }
+
+    /// 云端覆盖本地：先把云端清单与全部章节文件下载校验完，
+    /// 才动本地；任一步失败本地保持原样。云端无清单/清单为空直接报错，
+    /// 绝不清空本地。
+    private func overwriteLocalWithCloud(store: LibraryStore, client: WebDAVClient,
+                                         booksURL: URL, manifestURL: URL) async throws -> String {
+        guard let remote = try await fetchManifest(client: client, url: manifestURL),
+              !remote.books.isEmpty else {
+            throw WebDAVSyncError.remoteEmpty
+        }
+
+        // 清单内按 id 去重，保持云端书架顺序
+        var seenIDs: Set<UUID> = []
+        let entries = remote.books.filter { seenIDs.insert($0.book.id).inserted }
+        let remoteIDs = Set(entries.map { $0.book.id })
+
+        // 全部下载并校验（可解码 + 哈希对得上）后才写本地
+        var downloaded: [(entry: SyncBookEntry, data: Data, hash: String)] = []
+        for entry in entries {
+            let fileURL = booksURL.appendingPathComponent("\(entry.book.id.uuidString).json")
+            let (data, status) = try await client.request(method: "GET", url: fileURL)
+            guard status == 200 else {
+                throw WebDAVSyncError.http(status: status, action: "下载《\(entry.book.title)》")
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            guard (try? decoder.decode([Chapter].self, from: data)) != nil else {
+                throw WebDAVSyncError.invalidRemoteData("《\(entry.book.title)》章节文件解析失败，未做覆盖")
+            }
+            let hash = Self.sha256Hex(data)
+            if !entry.contentHash.isEmpty, hash != entry.contentHash {
+                throw WebDAVSyncError.invalidRemoteData("《\(entry.book.title)》章节文件校验不一致，未做覆盖")
+            }
+            downloaded.append((entry, data, hash))
+        }
+
+        let now = Date()
+        let localOnlyBooks = store.books.filter { !remoteIDs.contains($0.id) }
+        let remoteBookmarks = Dictionary(remote.bookmarks.map { ($0.id, $0) },
+                                         uniquingKeysWith: { first, _ in first })
+            .values
+            .filter { remoteIDs.contains($0.bookID) }
+            .sorted { $0.createdAt < $1.createdAt }
+        let remoteBookmarkIDs = Set(remoteBookmarks.map(\.id))
+        let localOnlyBookmarks = store.bookmarks.filter { !remoteBookmarkIDs.contains($0.id) }
+
+        // 写章节文件、删本地独有书的文件
+        for item in downloaded {
+            await Self.writeFileData(item.data,
+                                     relativePath: "chapters/\(item.entry.book.id.uuidString).json")
+        }
+        for book in localOnlyBooks {
+            FileStore.deleteBookFiles(bookID: book.id)
+        }
+
+        // 更新基线：本地独有的书/书签记 tombstone，
+        // 之后自动同步（或其他设备同步回来）不会把它们带回来；
+        // 云端现有的书/书签不留 tombstone，免得下轮合并误删。
+        var bookTombstones = remote.bookTombstones.filter { !remoteIDs.contains($0.id) }
+        for book in localOnlyBooks {
+            let deletedAt = max(now, Self.bookUpdatedAt(book).addingTimeInterval(1))
+            bookTombstones.removeAll { $0.id == book.id }
+            bookTombstones.append(SyncTombstone(id: book.id, deletedAt: deletedAt))
+        }
+        var bookmarkTombstones = remote.bookmarkTombstones.filter { !remoteBookmarkIDs.contains($0.id) }
+        for bookmark in localOnlyBookmarks {
+            let deletedAt = max(now, bookmark.createdAt.addingTimeInterval(1))
+            bookmarkTombstones.removeAll { $0.id == bookmark.id }
+            bookmarkTombstones.append(SyncTombstone(id: bookmark.id, deletedAt: deletedAt))
+        }
+        state.bookTombstones = pruneTombstones(bookTombstones)
+        state.bookmarkTombstones = pruneTombstones(bookmarkTombstones)
+        state.syncedContentHashes = Dictionary(
+            uniqueKeysWithValues: downloaded.map { ($0.entry.book.id.uuidString, $0.hash) })
+        if remote.settings != nil {
+            state.settingsUpdatedAt = remote.settingsUpdatedAt ?? now
+        }
+
+        store.applySyncedState(
+            books: entries.map(\.book),
+            bookmarks: remoteBookmarks,
+            settings: remote.settings,
+            invalidatedChapterBookIDs: remoteIDs.union(localOnlyBooks.map(\.id))
+        )
+
+        var summary = "已用云端覆盖本地：共 \(entries.count) 本书"
+        if !localOnlyBooks.isEmpty {
+            summary += "，删除本地独有 \(localOnlyBooks.count) 本"
+        }
+        recordSyncSuccess(summary: summary, at: now)
+        return summary
+    }
+
+    /// 本地覆盖云端：先上传全部本地章节文件，再上传新清单，
+    /// 最后删云端独有的旧文件（删失败只留孤儿文件、清单已是新的，
+    /// 再次覆盖可清理）。云端独有的书/书签在清单里记 tombstone，
+    /// 其他设备下次同步会把它们删掉，不会带回来。
+    private func overwriteCloudWithLocal(store: LibraryStore, client: WebDAVClient,
+                                         rootURL: URL, booksURL: URL,
+                                         manifestURL: URL) async throws -> String {
+        try await ensureCollection(client: client, url: rootURL)
+        try await ensureCollection(client: client, url: booksURL)
+
+        // 云端现状（清单读不到也继续：靠文件列表清理孤儿）
+        let existing = try? await fetchManifest(client: client, url: manifestURL)
+        let existingEntries = existing?.books ?? []
+        let existingIDs = Set(existingEntries.map { $0.book.id })
+        let remoteFileIDs = (try? await listRemoteBookFileIDs(client: client, booksURL: booksURL))
+            ?? existingIDs
+
+        let localBooks = store.books
+        let localIDs = Set(localBooks.map(\.id))
+        let localBookmarkIDs = Set(store.bookmarks.map(\.id))
+
+        // 准备并上传全部本地章节文件（任一失败即停，云端清单还没动）
+        var entries: [SyncBookEntry] = []
+        var hashes: [String: String] = [:]
+        for book in localBooks {
+            var data = await Self.readFileData(relativePath: "chapters/\(book.id.uuidString).json")
+            if data == nil {
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                encoder.outputFormatting = [.sortedKeys]
+                data = try? encoder.encode(store.chapters(for: book.id))
+            }
+            guard let uploadData = data else {
+                throw WebDAVSyncError.invalidRemoteData("《\(book.title)》本地章节数据读取失败，未做覆盖")
+            }
+            let fileURL = booksURL.appendingPathComponent("\(book.id.uuidString).json")
+            let (_, status) = try await client.request(
+                method: "PUT", url: fileURL, body: uploadData,
+                headers: ["Content-Type": "application/json"]
+            )
+            guard [200, 201, 204].contains(status) else {
+                throw WebDAVSyncError.http(status: status, action: "上传《\(book.title)》")
+            }
+            let hash = Self.sha256Hex(uploadData)
+            hashes[book.id.uuidString] = hash
+            entries.append(SyncBookEntry(
+                book: book,
+                fileName: "books/\(book.id.uuidString).json",
+                fileSize: Int64(uploadData.count),
+                contentHash: hash,
+                updatedAt: Self.bookUpdatedAt(book)
+            ))
+        }
+
+        // tombstone 基线：本地现有的书/书签不留删除记录；
+        // 云端独有的记删除（时间压过其更新时间，其他设备同步后会删）
+        let now = Date()
+        var bookTombstones = state.bookTombstones.filter { !localIDs.contains($0.id) }
+        let existingUpdatedAt = Dictionary(
+            existingEntries.map { ($0.book.id, $0.updatedAt) },
+            uniquingKeysWith: { first, _ in first })
+        for id in existingIDs.union(remoteFileIDs).subtracting(localIDs) {
+            let deletedAt = max(now, (existingUpdatedAt[id] ?? now).addingTimeInterval(1))
+            bookTombstones.removeAll { $0.id == id }
+            bookTombstones.append(SyncTombstone(id: id, deletedAt: deletedAt))
+        }
+        var bookmarkTombstones = state.bookmarkTombstones.filter { !localBookmarkIDs.contains($0.id) }
+        for bookmark in existing?.bookmarks ?? [] where !localBookmarkIDs.contains(bookmark.id) {
+            let deletedAt = max(now, bookmark.createdAt.addingTimeInterval(1))
+            bookmarkTombstones.removeAll { $0.id == bookmark.id }
+            bookmarkTombstones.append(SyncTombstone(id: bookmark.id, deletedAt: deletedAt))
+        }
+
+        let settingsAt = state.settingsUpdatedAt ?? now
+        state.settingsUpdatedAt = settingsAt
+        var manifest = SyncManifest()
+        manifest.updatedAt = now
+        manifest.settings = store.settings
+        manifest.settingsUpdatedAt = settingsAt
+        manifest.books = entries
+        manifest.bookmarks = store.bookmarks
+        manifest.bookTombstones = pruneTombstones(bookTombstones)
+        manifest.bookmarkTombstones = pruneTombstones(bookmarkTombstones)
+        try await uploadManifest(manifest, client: client, url: manifestURL)
+
+        // 清单已是本地版，先落基线，再删云端独有的旧文件
+        state.bookTombstones = manifest.bookTombstones
+        state.bookmarkTombstones = manifest.bookmarkTombstones
+        state.syncedContentHashes = hashes
+        persistState()
+
+        let orphanIDs = remoteFileIDs.subtracting(localIDs)
+        var deleteFailures = 0
+        for id in orphanIDs {
+            let fileURL = booksURL.appendingPathComponent("\(id.uuidString).json")
+            if let (_, status) = try? await client.request(method: "DELETE", url: fileURL),
+               [200, 204, 404].contains(status) {
+                continue
+            }
+            deleteFailures += 1
+        }
+
+        var summary = "已用本地覆盖云端：共 \(localBooks.count) 本书"
+        if !orphanIDs.isEmpty {
+            summary += "，删除云端独有 \(orphanIDs.count - deleteFailures) 本"
+        }
+        recordSyncSuccess(summary: summary, at: now)
+        if deleteFailures > 0 {
+            throw WebDAVSyncError.invalidRemoteData(
+                "云端清单已更新，但 \(deleteFailures) 个旧书籍文件删除失败，可再次点「本地覆盖云端」清理")
+        }
+        return summary
+    }
+
+    /// 拉远程清单：404 返回 nil（云端还没有同步数据），其余错误抛错。
+    private func fetchManifest(client: WebDAVClient, url: URL) async throws -> SyncManifest? {
+        let (data, status) = try await client.request(method: "GET", url: url)
+        if status == 404 { return nil }
+        guard status == 200 else {
+            throw WebDAVSyncError.http(status: status, action: "下载同步清单")
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let manifest = try? decoder.decode(SyncManifest.self, from: data) else {
+            throw WebDAVSyncError.invalidRemoteData("sync.json 解析失败")
+        }
+        return manifest
+    }
+
+    private func uploadManifest(_ manifest: SyncManifest,
+                                client: WebDAVClient, url: URL) async throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let body = try encoder.encode(manifest)
+        let (_, status) = try await client.request(
+            method: "PUT", url: url, body: body,
+            headers: ["Content-Type": "application/json"]
+        )
+        guard [200, 201, 204].contains(status) else {
+            throw WebDAVSyncError.http(status: status, action: "上传同步清单")
+        }
+    }
+
+    /// 列云端 books/ 下的章节文件 id（PROPFIND Depth 1 解析 href）。
+    private func listRemoteBookFileIDs(client: WebDAVClient, booksURL: URL) async throws -> Set<UUID> {
+        let body = Data("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <propfind xmlns="DAV:"><prop><displayname/></prop></propfind>
+        """.utf8)
+        let (data, status) = try await client.request(
+            method: "PROPFIND", url: booksURL, body: body,
+            headers: ["Depth": "1", "Content-Type": "application/xml; charset=utf-8"]
+        )
+        guard status == 207 || status == 200 else {
+            throw WebDAVSyncError.http(status: status, action: "列出云端书籍文件")
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        let pattern = "([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\\.json"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var ids: Set<UUID> = []
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) {
+            if let matchRange = Range(match.range(at: 1), in: text),
+               let id = UUID(uuidString: String(text[matchRange])) {
+                ids.insert(id)
+            }
+        }
+        return ids
+    }
+
+    private func recordSyncSuccess(summary: String, at date: Date) {
+        lastSyncAt = date
+        lastSyncSucceeded = true
+        lastStatus = summary
+        state.lastSyncAt = date
+        state.lastStatus = summary
+        state.lastSyncSucceeded = true
+        persistState()
     }
 
     // MARK: 工具
