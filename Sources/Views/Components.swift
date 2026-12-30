@@ -711,6 +711,17 @@ struct ReaderSettingsPanel: View {
             labeledSlider(title: "上边距", value: binding(\.topMargin), range: 0...60)
             labeledSlider(title: "下边距", value: binding(\.bottomMargin), range: 0...60)
             toggleRow(title: "显示章节名（左上角）", isOn: binding(\.showChapterHeader))
+            if store.settings.showChapterHeader {
+                labeledSlider(title: "章节名左右位置", value: binding(\.chapterHeaderOffsetX), range: -20...200)
+                labeledSlider(title: "章节名上下位置", value: binding(\.chapterHeaderOffsetY), range: -40...80)
+                if store.settings.chapterHeaderOffsetX != 0 || store.settings.chapterHeaderOffsetY != 0 {
+                    Button("恢复章节名默认位置") {
+                        store.settings.chapterHeaderOffsetX = 0
+                        store.settings.chapterHeaderOffsetY = 0
+                    }
+                    .font(.subheadline)
+                }
+            }
             toggleRow(title: "显示底部页脚", isOn: binding(\.showFooter))
             if store.settings.showFooter {
                 HStack {

@@ -228,6 +228,11 @@ struct ReaderSettings: Codable, Sendable {
     /// 是否在阅读页左上角显示当前章节名小字（工具栏收起时显示，
     /// 与底部页脚的章节名互不影响）。默认开。
     var showChapterHeader: Bool = true
+    /// 左上角章节名位置偏移（pt）：在自动避让灵动岛/刘海的默认位置
+    /// 基础上左右/上下微调，纯覆盖层偏移，不影响正文边距与分页。
+    /// 默认 0 = 自动位置；用户调过以用户为准。
+    var chapterHeaderOffsetX: Double = 0
+    var chapterHeaderOffsetY: Double = 0
     /// 是否显示阅读页底部页脚（章节名/页码小字）。隐藏时正文可用高度增加。
     var showFooter: Bool = true
     /// 页脚显示内容组合
@@ -261,6 +266,8 @@ struct ReaderSettings: Codable, Sendable {
         useCustomBackground = try container.decodeIfPresent(Bool.self, forKey: .useCustomBackground) ?? false
         backgroundImageOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.4
         showChapterHeader = try container.decodeIfPresent(Bool.self, forKey: .showChapterHeader) ?? true
+        chapterHeaderOffsetX = try container.decodeIfPresent(Double.self, forKey: .chapterHeaderOffsetX) ?? 0
+        chapterHeaderOffsetY = try container.decodeIfPresent(Double.self, forKey: .chapterHeaderOffsetY) ?? 0
         showFooter = try container.decodeIfPresent(Bool.self, forKey: .showFooter) ?? true
         footerContent = try container.decodeIfPresent(ReaderFooterContent.self, forKey: .footerContent) ?? .chapterAndProgress
         footerFontSize = try container.decodeIfPresent(Double.self, forKey: .footerFontSize) ?? 11
@@ -273,7 +280,7 @@ struct ReaderSettings: Codable, Sendable {
         case theme, fontFamily, fontSize, lineSpacing, pageMode, pageAnimation
         case resumeOnLaunch
         case keepScreenOn, useCustomBackground, backgroundImageOpacity
-        case showChapterHeader
+        case showChapterHeader, chapterHeaderOffsetX, chapterHeaderOffsetY
         case showFooter, footerContent, footerFontSize
         case sideMargin, topMargin, bottomMargin
     }

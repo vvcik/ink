@@ -145,6 +145,13 @@ struct ReaderView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                         .transition(.opacity)
                     }
+
+                    // 设置面板打开时把章节名叠在工具栏之上显示，
+                    // 调「章节名左右/上下位置」滑杆时能实时看到
+                    // 它相对灵动岛/刘海的位置；关面板恢复原逻辑。
+                    if activePanel == .settings && !chapters.isEmpty && store.settings.showChapterHeader {
+                        chapterHeaderBar(geo: geo)
+                    }
                 }
                 // 锁死根容器为屏宽屏高，任何子视图尺寸异常都不能
                 // 把工具栏挤出屏幕。
@@ -527,11 +534,27 @@ struct ReaderView: View {
         ceil(chapterHeaderFontSize * 1.35)
     }
 
-    /// 左上角章节名距屏幕顶部的距离：优先放在顶部安全区
-    /// （状态栏/刘海旁的空白）里，不占正文空间；
-    /// 安全区太小时贴近屏幕顶边，由 topTextInset 兜底预留。
+    /// 左上角章节名距屏幕顶部的默认距离（不含用户偏移）。
+    /// 刘海/灵动岛机型顶部安全区较高（≥44），章节名整行下移到
+    /// 摄像头模组下方，避免长标题伸到模组底下被挡；
+    /// 正文顶部预留由 topTextInset 按此位置兜底，不压正文。
+    /// 无刘海/横屏安全区小时贴近屏幕顶边。
     private func chapterHeaderTopPadding(geo: GeometryProxy) -> CGFloat {
-        max(effectiveTopInset(geo: geo) - chapterHeaderHeight - 10, 6)
+        let inset = effectiveTopInset(geo: geo)
+        if inset >= 44 {
+            return inset - 2
+        }
+        return max(inset - chapterHeaderHeight - 10, 6)
+    }
+
+    /// 章节名用户位置偏移（设置面板「排版」滑杆，夹在滑杆范围内）。
+    /// 纯覆盖层 .offset，不进 topTextInset，调节不触发重分页。
+    private var chapterHeaderOffsetX: CGFloat {
+        min(max(CGFloat(store.settings.chapterHeaderOffsetX), -20), 200)
+    }
+
+    private var chapterHeaderOffsetY: CGFloat {
+        min(max(CGFloat(store.settings.chapterHeaderOffsetY), -40), 80)
     }
 
     /// 工具栏隐藏时左上角的当前章节名小字，单行截断。
@@ -549,6 +572,7 @@ struct ReaderView: View {
             .foregroundColor(palette.secondary.opacity(0.85))
             .padding(.horizontal, sideMargin)
             .padding(.top, chapterHeaderTopPadding(geo: geo))
+            .offset(x: chapterHeaderOffsetX, y: chapterHeaderOffsetY)
             Spacer()
         }
         .allowsHitTesting(false)
@@ -1055,9 +1079,9 @@ struct ReaderView: View {
     private func topTextInset(geo: GeometryProxy) -> CGFloat {
         let base = max(effectiveTopInset(geo: geo), 16) + topMargin
         guard store.settings.showChapterHeader else { return base }
-        // 左上角章节名一般落在顶部安全区的空白里、不占正文；
-        // 只有上边距调得很小、安全区也小时才额外预留，
-        // 保证章节名不压住正文第一行。
+        // 章节名默认落在摄像头模组下方（见 chapterHeaderTopPadding），
+        // 预留到其底边之下保证不压正文第一行；用户偏移是纯覆盖层
+        // 移动，不参与预留计算，调节位置不触发重分页。
         let headerBottom = chapterHeaderTopPadding(geo: geo) + chapterHeaderHeight + 4
         return max(base, headerBottom)
     }
