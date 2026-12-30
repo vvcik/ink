@@ -116,7 +116,7 @@ struct SyncManifest: Codable, Sendable {
 struct WebDAVLocalState: Codable {
     var serverURL: String = ""
     var username: String = ""
-    var remoteDirectory: String = "ink-sync"
+    var remoteDirectory: String = "book"
     var autoSyncEnabled: Bool = true
     var lastSyncAt: Date? = nil
     var lastStatus: String = ""
@@ -134,7 +134,7 @@ struct WebDAVLocalState: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         serverURL = try container.decodeIfPresent(String.self, forKey: .serverURL) ?? ""
         username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
-        remoteDirectory = try container.decodeIfPresent(String.self, forKey: .remoteDirectory) ?? "ink-sync"
+        remoteDirectory = try container.decodeIfPresent(String.self, forKey: .remoteDirectory) ?? "book"
         autoSyncEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoSyncEnabled) ?? true
         lastSyncAt = try container.decodeIfPresent(Date.self, forKey: .lastSyncAt)
         lastStatus = try container.decodeIfPresent(String.self, forKey: .lastStatus) ?? ""
@@ -275,7 +275,7 @@ final class WebDAVSyncManager: ObservableObject {
     @Published var password: String = "" {
         didSet { KeychainStore.save(password, account: "password") }
     }
-    @Published var remoteDirectory: String = "ink-sync" {
+    @Published var remoteDirectory: String = "book" {
         didSet { state.remoteDirectory = remoteDirectory; persistState() }
     }
     @Published var autoSyncEnabled: Bool = true {
@@ -294,6 +294,12 @@ final class WebDAVSyncManager: ObservableObject {
 
     private init() {
         state = FileStore.load(WebDAVLocalState.self, from: "webdav-sync.json") ?? WebDAVLocalState()
+        // 远程默认目录改为 book：从未配置过（无服务器地址）且仍是旧默认
+        // ink-sync 的，迁到新默认；已配置过的保留原目录，避免找不到同步数据。
+        if state.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           state.remoteDirectory == "ink-sync" {
+            state.remoteDirectory = "book"
+        }
         serverURL = state.serverURL
         username = state.username
         remoteDirectory = state.remoteDirectory
@@ -311,6 +317,78 @@ final class WebDAVSyncManager: ObservableObject {
     var isConfigured: Bool {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty
             && !username.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: 复制 / 粘贴同步配置
+
+    /// 复制文本的标识前缀，粘贴时靠它（或 JSON 本身）识别。
+    static let configTextPrefix = "ink-webdav-config-v1"
+
+    private struct ConfigPayload: Codable {
+        var server: String
+        var username: String
+        var password: String
+        var directory: String
+    }
+
+    /// 把当前同步配置打包成可复制文本（含密码，勿外发）。未填地址/账号返回 nil。
+    func exportConfigText() -> String? {
+        let server = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !server.isEmpty, !user.isEmpty else { return nil }
+        let payload = ConfigPayload(server: server, username: user,
+                                    password: password,
+                                    directory: remoteDirectory)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(payload),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return Self.configTextPrefix + "\n" + json
+    }
+
+    /// 解析粘贴的同步配置并填入落盘（密码进 Keychain）。成功返回提示文案，
+    /// 解析失败返回 nil 且不改动现有配置。兼容本 App 复制的格式，
+    /// 也兼容多行 key=value（server/username/password/directory）。
+    @discardableResult
+    func importConfigText(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var payload: ConfigPayload? = nil
+        // 优先按 JSON 解析（取文本中第一个 { 到最后一个 }）
+        if let start = trimmed.firstIndex(of: "{"),
+           let end = trimmed.lastIndex(of: "}"), start < end {
+            let json = String(trimmed[start...end])
+            if let data = json.data(using: .utf8) {
+                payload = try? JSONDecoder().decode(ConfigPayload.self, from: data)
+            }
+        }
+        // 兜底：多行 key=value
+        if payload == nil {
+            var fields: [String: String] = [:]
+            for line in trimmed.split(separator: "\n") {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                fields[key] = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            }
+            if let server = fields["server"], let user = fields["username"] {
+                payload = ConfigPayload(server: server, username: user,
+                                        password: fields["password"] ?? "",
+                                        directory: fields["directory"] ?? "book")
+            }
+        }
+        guard let payload,
+              !payload.server.trimmingCharacters(in: .whitespaces).isEmpty,
+              !payload.username.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return nil
+        }
+        // 赋值即经 didSet 落盘（密码进 Keychain）
+        serverURL = payload.server
+        username = payload.username
+        password = payload.password
+        let directory = payload.directory.trimmingCharacters(in: .whitespacesAndNewlines)
+        remoteDirectory = directory.isEmpty ? "book" : directory
+        return "同步配置已粘贴填入，可点「测试连接」验证。"
     }
 
     // MARK: 本地变更通知（LibraryStore 调用）

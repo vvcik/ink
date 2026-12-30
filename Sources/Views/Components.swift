@@ -152,12 +152,31 @@ struct AppSettingsForm: View {
                 HStack {
                     Text("远程目录")
                     Spacer()
-                    TextField("ink-sync", text: $webdav.remoteDirectory)
+                    TextField("book", text: $webdav.remoteDirectory)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
                 Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
+                HStack(spacing: 16) {
+                    Button("复制同步配置") {
+                        if let text = webdav.exportConfigText() {
+                            UIPasteboard.general.string = text
+                            webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
+                        } else {
+                            webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
+                        }
+                    }
+                    Spacer()
+                    Button("粘贴同步配置") {
+                        if let text = UIPasteboard.general.string,
+                           let message = webdav.importConfigText(text) {
+                            webdavMessage = message
+                        } else {
+                            webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
+                        }
+                    }
+                }
                 HStack(spacing: 16) {
                     Button {
                         Task { @MainActor in
