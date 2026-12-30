@@ -20,8 +20,13 @@ struct ReaderView: View {
     @State private var didFadeIn = false
     /// 淡入动画是否已结束：结束前不做相邻章预分页等重活，避免掉帧
     @State private var fadeInCompleted = false
-    /// 目录/书签列表是否已可构建：先淡入不透明背景，动画后再建列表
-    @State private var tocContentReady = false
+    /// 目录覆盖层是否已预热常驻：进入阅读页后空闲时构建一次，
+    /// 之后打开只改透明度，不再现建两千多行列表。
+    @State private var tocPrewarmed = false
+    /// 预计算的目录行（标题+序号文本），避免列表构建时逐行格式化
+    @State private var tocRows: [TOCChapterRow] = []
+    @State private var tocRowsVersion = 0
+    @State private var tocBookmarkRows: [TOCBookmarkRow] = []
     @State private var isClosing = false
 
     @State private var chapterIndex: Int
@@ -186,14 +191,36 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
 
-            // 目录 / 书签：全屏淡入淡出覆盖层，不再用 sheet 从下往上滑入。
+            // 目录 / 书签：预热后常驻层级的全屏覆盖层，打开/关闭
+            // 只动画容器透明度，列表不重建、章节立刻可见。
             // 放在 ignoresSafeArea 之外，导航栏正常避开状态栏。
-            if showingTOC {
-                tocSheet
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemBackground).ignoresSafeArea())
-                    .transition(.opacity)
-                    .zIndex(10)
+            if tocPrewarmed {
+                TOCOverlayView(
+                    rows: tocRows,
+                    rowsVersion: tocRowsVersion,
+                    currentIndex: chapterIndex,
+                    bookmarks: tocBookmarkRows,
+                    showsBookmarks: tocShowsBookmarks,
+                    onShowsBookmarksChange: { tocShowsBookmarks = $0 },
+                    isShowing: showingTOC,
+                    onSelectChapter: { index in
+                        jumpToChapter(index)
+                        showingTOC = false
+                    },
+                    onDeleteBookmark: { id in
+                        store.deleteBookmark(id: id)
+                        refreshTOCBookmarks()
+                    },
+                    onClose: { showingTOC = false }
+                )
+                .equatable()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemBackground).ignoresSafeArea())
+                .opacity(showingTOC ? 1 : 0)
+                .animation(.easeInOut(duration: 0.18), value: showingTOC)
+                .allowsHitTesting(showingTOC)
+                .accessibilityHidden(!showingTOC)
+                .zIndex(10)
             }
         }
         // 打开淡入 / 关闭淡出（纯 opacity，不缩放：全屏文本层缩放
@@ -265,6 +292,12 @@ struct ReaderView: View {
                 guard !isClosing else { return }
                 fadeInCompleted = true
                 refreshAdjacentPages()
+                // 再等一小段空闲预热目录覆盖层（构建两千多行列表
+                // 并定位当前章），点目录时直接淡入、章节立刻可见
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    guard !isClosing else { return }
+                    prewarmTOC()
+                }
             }
         }
     }
@@ -407,17 +440,7 @@ struct ReaderView: View {
             }
             HStack(spacing: 0) {
                 barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
-                    tocContentReady = false
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        activePanel = .none
-                        tocShowsBookmarks = false
-                        showingTOC = true
-                    }
-                    // 列表（两千多章）等淡入结束再构建，
-                    // 避免构建 + 定位当前章和淡入抢主线程掉帧
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        if showingTOC { tocContentReady = true }
-                    }
+                    openTOC()
                 }
                 barButton(title: "颜色", icon: "paintpalette", disabled: false) {
                     activePanel = activePanel == .color ? .none : .color
@@ -1141,112 +1164,48 @@ struct ReaderView: View {
 
     // MARK: - 目录 / 书签弹层
 
-    /// 目录弹层：顶部页签切换「目录 / 书签」，书签列表入口在此
-    /// （底栏已去掉书签按钮，顶栏书签图标负责添加/取消）。
-    private var tocSheet: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("页签", selection: $tocShowsBookmarks) {
-                    Text("目录").tag(false)
-                    Text("书签").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                if !tocContentReady {
-                    // 淡入期间只显示不透明背景 + 页签，列表稍后出现
-                    Spacer()
-                } else if tocShowsBookmarks {
-                    bookmarksList
-                } else {
-                    chapterList
-                }
-            }
-            .navigationTitle(tocShowsBookmarks ? "书签" : "目录")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showingTOC = false
-                        }
-                    }
-                }
-            }
+    /// 打开目录：列表已预热常驻，这里只刷新数据并改透明度，
+    /// 章节立刻可见，不再等动画结束才构建列表。
+    private func openTOC() {
+        if tocRows.count != chapters.count {
+            rebuildTOCRows()
         }
+        refreshTOCBookmarks()
+        // 还没预热完就点开：同步补建后直接显示（一次性成本）
+        tocPrewarmed = true
+        activePanel = .none
+        tocShowsBookmarks = false
+        showingTOC = true
     }
 
-    private var chapterList: some View {
-        ScrollViewReader { proxy in
-            List(chapters) { chapter in
-                Button {
-                    jumpToChapter(chapter.index)
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showingTOC = false
-                    }
-                } label: {
-                    HStack {
-                        Text(chapter.title)
-                            .foregroundColor(
-                                chapter.index == chapterIndex ? .accentColor : .primary
-                            )
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(chapter.index + 1)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .id(chapter.index)
-            }
-            .onAppear {
-                DispatchQueue.main.async {
-                    proxy.scrollTo(chapterIndex, anchor: .center)
-                }
-            }
+    private func prewarmTOC() {
+        guard !chapters.isEmpty else { return }
+        if tocRows.count != chapters.count {
+            rebuildTOCRows()
         }
+        refreshTOCBookmarks()
+        tocPrewarmed = true
     }
 
-    @ViewBuilder
-    private var bookmarksList: some View {
-        let bookmarks = store.bookmarks(for: bookID)
-        if bookmarks.isEmpty {
-            ContentUnavailableView(
-                "暂无书签",
-                systemImage: "bookmark",
-                description: Text("点屏幕中央调出工具栏，再点顶栏右侧的书签图标即可添加。")
+    private func rebuildTOCRows() {
+        tocRows = chapters.map { chapter in
+            TOCChapterRow(
+                index: chapter.index,
+                title: chapter.title,
+                numberText: "\(chapter.index + 1)"
             )
-        } else {
-            List {
-                ForEach(bookmarks) { bookmark in
-                    Button {
-                        jumpToChapter(bookmark.chapterIndex)
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showingTOC = false
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(bookmark.chapterTitle)
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                            if !bookmark.excerpt.isEmpty {
-                                Text(bookmark.excerpt)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(2)
-                            }
-                        }
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            store.deleteBookmark(id: bookmark.id)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
-                }
-            }
+        }
+        tocRowsVersion += 1
+    }
+
+    private func refreshTOCBookmarks() {
+        tocBookmarkRows = store.bookmarks(for: bookID).map { bookmark in
+            TOCBookmarkRow(
+                id: bookmark.id,
+                chapterIndex: bookmark.chapterIndex,
+                chapterTitle: bookmark.chapterTitle,
+                excerpt: bookmark.excerpt
+            )
         }
     }
 
@@ -1265,6 +1224,181 @@ struct ReaderView: View {
             excerpt = chapter.content
         }
         store.toggleBookmark(book: book, chapter: chapter, excerpt: excerpt)
+    }
+}
+
+// MARK: - 目录 / 书签覆盖层（预热常驻）
+
+/// 预计算的目录行：只带标题与序号文本，不携带章节正文
+private struct TOCChapterRow: Identifiable {
+    let index: Int
+    let title: String
+    let numberText: String
+    var id: Int { index }
+}
+
+private struct TOCBookmarkRow: Identifiable, Equatable {
+    let id: UUID
+    let chapterIndex: Int
+    let chapterTitle: String
+    let excerpt: String
+}
+
+/// 目录/书签覆盖层：进入阅读页后空闲预热并常驻层级（透明度 0），
+/// 打开时只动画容器透明度，列表不重建、章节立刻可见。
+/// Equatable 隔离：阅读页翻页/拖动等无关状态变化不重绘本层，
+/// 行数据用版本号比较，避免逐行比对两千多行。
+private struct TOCOverlayView: View, Equatable {
+    let rows: [TOCChapterRow]
+    let rowsVersion: Int
+    let currentIndex: Int
+    let bookmarks: [TOCBookmarkRow]
+    // 页签状态传值而非 Binding：Equatable 比较 Binding 的
+    // wrappedValue 两边读同一存储恒相等，会吞掉页签切换重绘
+    let showsBookmarks: Bool
+    let onShowsBookmarksChange: (Bool) -> Void
+    let isShowing: Bool
+    let onSelectChapter: (Int) -> Void
+    let onDeleteBookmark: (UUID) -> Void
+    let onClose: () -> Void
+
+    static func == (lhs: TOCOverlayView, rhs: TOCOverlayView) -> Bool {
+        lhs.rowsVersion == rhs.rowsVersion
+            && lhs.currentIndex == rhs.currentIndex
+            && lhs.bookmarks == rhs.bookmarks
+            && lhs.showsBookmarks == rhs.showsBookmarks
+            && lhs.isShowing == rhs.isShowing
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker(
+                    "页签",
+                    selection: Binding(
+                        get: { showsBookmarks },
+                        set: { onShowsBookmarksChange($0) }
+                    )
+                ) {
+                    Text("目录").tag(false)
+                    Text("书签").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                // 两页签都常驻，切换只改透明度不重建列表
+                ZStack {
+                    chapterList
+                        .opacity(showsBookmarks ? 0 : 1)
+                        .allowsHitTesting(!showsBookmarks)
+                    bookmarksList
+                        .opacity(showsBookmarks ? 1 : 0)
+                        .allowsHitTesting(showsBookmarks)
+                }
+            }
+            .navigationTitle(showsBookmarks ? "书签" : "目录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { onClose() }
+                }
+            }
+        }
+    }
+
+    /// 章节列表：固定行高 + 极简行视图 + LazyVStack 只建可见行；
+    /// 预热时已定位到当前章，打开时再无动画校准一次，
+    /// 不出现先顶部后跳转。
+    private var chapterList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        Button {
+                            onSelectChapter(row.index)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(row.title)
+                                    .foregroundColor(
+                                        row.index == currentIndex ? .accentColor : .primary
+                                    )
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Text(row.numberText)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(row.index)
+                        .overlay(alignment: .bottom) {
+                            Divider().padding(.leading, 16)
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .onAppear { scrollToCurrent(proxy) }
+            .onChange(of: isShowing) { _, showing in
+                if showing { scrollToCurrent(proxy) }
+            }
+            .onChange(of: currentIndex) { _, _ in
+                // 隐藏期间切章不滚动（避免阅读时无谓布局），
+                // 打开时 onChange(isShowing) 统一校准
+                if isShowing { scrollToCurrent(proxy) }
+            }
+        }
+    }
+
+    private func scrollToCurrent(_ proxy: ScrollViewProxy) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(currentIndex, anchor: .center)
+        }
+    }
+
+    @ViewBuilder
+    private var bookmarksList: some View {
+        if bookmarks.isEmpty {
+            ContentUnavailableView(
+                "暂无书签",
+                systemImage: "bookmark",
+                description: Text("点屏幕中央调出工具栏，再点顶栏右侧的书签图标即可添加。")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                ForEach(bookmarks) { bookmark in
+                    Button {
+                        onSelectChapter(bookmark.chapterIndex)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(bookmark.chapterTitle)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            if !bookmark.excerpt.isEmpty {
+                                Text(bookmark.excerpt)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            onDeleteBookmark(bookmark.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
