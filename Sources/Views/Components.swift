@@ -158,60 +158,68 @@ struct AppSettingsForm: View {
                         .autocorrectionDisabled()
                 }
                 Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
-                HStack(spacing: 16) {
-                    Button("复制同步配置") {
-                        if let text = webdav.exportConfigText() {
-                            UIPasteboard.general.string = text
-                            webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
-                        } else {
-                            webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
-                        }
+                Button {
+                    if let text = webdav.exportConfigText() {
+                        UIPasteboard.general.string = text
+                        webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
+                    } else {
+                        webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
                     }
-                    Spacer()
-                    Button("粘贴同步配置") {
-                        if let text = UIPasteboard.general.string,
-                           let message = webdav.importConfigText(text) {
-                            webdavMessage = message
-                        } else {
-                            webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
-                        }
-                    }
+                } label: {
+                    Text("复制同步配置")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                HStack(spacing: 16) {
-                    Button {
-                        Task { @MainActor in
-                            do {
-                                webdavMessage = try await webdav.testConnection()
-                            } catch {
-                                webdavMessage = error.localizedDescription
-                            }
+                Button {
+                    if let text = UIPasteboard.general.string,
+                       let message = webdav.importConfigText(text) {
+                        webdavMessage = message
+                    } else {
+                        webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
+                    }
+                } label: {
+                    Text("粘贴同步配置")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                Button {
+                    Task { @MainActor in
+                        do {
+                            webdavMessage = try await webdav.testConnection()
+                        } catch {
+                            webdavMessage = error.localizedDescription
                         }
-                    } label: {
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("测试连接")
                         if webdav.isTesting {
                             ProgressView()
-                        } else {
-                            Text("测试连接")
                         }
                     }
-                    .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
-                    Spacer()
-                    Button {
-                        Task { @MainActor in
-                            do {
-                                webdavMessage = try await webdav.syncNow()
-                            } catch {
-                                webdavMessage = error.localizedDescription
-                            }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
+                Button {
+                    Task { @MainActor in
+                        do {
+                            webdavMessage = try await webdav.syncNow()
+                        } catch {
+                            webdavMessage = error.localizedDescription
                         }
-                    } label: {
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("立即同步")
                         if webdav.isSyncing {
                             ProgressView()
-                        } else {
-                            Text("立即同步")
                         }
                     }
-                    .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
                 if let lastSyncAt = webdav.lastSyncAt {
                     HStack {
                         Text("上次同步")
