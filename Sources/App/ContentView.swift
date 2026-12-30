@@ -9,17 +9,9 @@ struct ContentView: View {
     @State private var didCheckResume = false
 
     var body: some View {
-        TabView {
-            BookshelfView()
-                .tabItem {
-                    Label("书架", systemImage: "books.vertical")
-                }
-            SettingsView()
-                .tabItem {
-                    Label("设置", systemImage: "gearshape")
-                }
-        }
-        .fullScreenCover(item: $resumeTarget) { target in
+        // 无 Tab 栏：书架全屏，设置收进书架左上角齿轮按钮
+        BookshelfView()
+            .fullScreenCover(item: $resumeTarget) { target in
             ReaderView(
                 bookID: target.bookID,
                 startChapterIndex: target.chapterIndex,

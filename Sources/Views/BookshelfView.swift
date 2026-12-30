@@ -5,6 +5,8 @@ struct BookshelfView: View {
     @EnvironmentObject private var store: LibraryStore
     @AppStorage("bookshelfLayout") private var layout: String = "grid"
     @State private var showingImporter = false
+    /// 左上角齿轮打开设置页（全屏淡入，含全部设置项与 WebDAV 云同步）
+    @State private var showingSettings = false
     /// 点书直接进阅读器（全屏呈现，恢复上次章节/页码），不经详情页
     @State private var readingTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
@@ -46,13 +48,19 @@ struct BookshelfView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
+                        openSettings()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("设置")
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
                         layout = layout == "grid" ? "list" : "grid"
                     } label: {
                         Image(systemName: layout == "grid" ? "list.bullet" : "square.grid.2x2")
                     }
                     .accessibilityLabel("切换布局")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         startPickingFiles()
                     } label: {
@@ -72,6 +80,9 @@ struct BookshelfView: View {
                 // 打开时已用无动画事务呈现，阅读页立即淡入
                 presentationAnimated: false
             )
+        }
+        .fullScreenCover(isPresented: $showingSettings) {
+            SettingsView()
         }
         .sheet(isPresented: $showingImporter) {
             DocumentPickerView(contentTypes: Self.importContentTypes) { urls in
@@ -108,6 +119,16 @@ struct BookshelfView: View {
         .onOpenURL { url in
             // 在「文件」等 App 里「用 ink 打开」TXT / EPUB 时走这里
             importURLs([url], cleanupCopies: false)
+        }
+    }
+
+    /// 左上角齿轮打开设置：无动画事务呈现，关掉系统从下往上滑入，
+    /// 改由设置页淡入（关闭在 SettingsView 内淡出后 dismiss）。
+    private func openSettings() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showingSettings = true
         }
     }
 
