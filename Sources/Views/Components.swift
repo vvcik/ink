@@ -115,229 +115,102 @@ struct BookCoverView: View {
     }
 }
 
-// MARK: - 阅读设置表单（设置页与阅读器共用）
+// MARK: - 设置界面表单（书架左上角打开）
 
-struct ReaderSettingsForm: View {
-    /// 设置页一级平铺时显示「启动后继续上次阅读」；阅读器内表单不显示
-    var showResumeOnLaunch: Bool = false
+/// 只保留「阅读 / 屏幕常亮 / 同步」三项。
+/// 字体、字号、背景、边距、页脚、章节名、翻页方式/动画、行距、
+/// 自定义背景等阅读设置不在这里出现，只在阅读界面底栏的
+/// 颜色 / 字体 / 设置面板里调整（ReaderColorPanel / InkFontPanel /
+/// ReaderSettingsPanel，三处合起来覆盖全部阅读设置项）。
+struct AppSettingsForm: View {
     @EnvironmentObject private var store: LibraryStore
     @ObservedObject private var webdav = WebDAVSyncManager.shared
-    @State private var photoItem: PhotosPickerItem? = nil
-    @State private var photoError: String? = nil
     @State private var webdavMessage: String? = nil
 
     var body: some View {
         Form {
-            if showResumeOnLaunch {
-                Section("阅读") {
-                    Toggle("启动后继续上次阅读", isOn: resumeOnLaunchBinding)
-                }
-            }
-            Section("翻页方式") {
-                Picker("翻页方式", selection: pageModeBinding) {
-                    ForEach(ReaderPageMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            Section {
-                Picker("翻页动画", selection: pageAnimationBinding) {
-                    ForEach(ReaderPageAnimation.allCases, id: \.self) { animation in
-                        Text(animation.displayName).tag(animation)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(store.settings.pageMode != .page)
-            } header: {
-                Text("翻页动画")
-            } footer: {
-                Text("仅翻页方式为「翻页」时生效：左右平移可跟手拖动，仿真翻页是卷页效果。")
+            Section("阅读") {
+                Toggle("启动后继续上次阅读", isOn: resumeOnLaunchBinding)
             }
             Section {
                 Toggle("阅读时屏幕常亮", isOn: keepScreenOnBinding)
+            } header: {
+                Text("屏幕常亮")
             } footer: {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
             Section {
-                InkFontPanel(style: .settings)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-            } header: {
-                Text("字体")
-            } footer: {
-                Text("宋体、仿宋为系统可下载字体，首次选择需联网下载，完成后自动生效。点「导入字体」可添加 ttf/otf 字体文件，长按已导入字体可删除。")
-            }
-            Section("字号 \(Int(store.settings.fontSize))") {
-                Slider(value: fontSizeBinding, in: 14...30, step: 1)
-            }
-            Section("行距 \(Int(store.settings.lineSpacing))") {
-                Slider(value: lineSpacingBinding, in: 2...20, step: 1)
-            }
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("左右边距 \(Int(store.settings.sideMargin))")
-                    Slider(value: sideMarginBinding, in: 8...48, step: 1)
+                TextField("服务器地址，如 https://dav.jianguoyun.com/dav/",
+                          text: $webdav.serverURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("账号", text: $webdav.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("密码（坚果云填应用密码）", text: $webdav.password)
+                HStack {
+                    Text("远程目录")
+                    Spacer()
+                    TextField("ink-sync", text: $webdav.remoteDirectory)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("上边距 \(Int(store.settings.topMargin))")
-                    Slider(value: topMarginBinding, in: 0...60, step: 1)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("下边距 \(Int(store.settings.bottomMargin))")
-                    Slider(value: bottomMarginBinding, in: 0...60, step: 1)
-                }
-            } header: {
-                Text("边距")
-            } footer: {
-                Text("边距是正文四周的留白，调小一页能多装几行。修改后立即重新分页，阅读位置保持不变。")
-            }
-            Section {
-                Toggle("显示章节名（左上角）", isOn: showChapterHeaderBinding)
-                Toggle("显示底部页脚", isOn: showFooterBinding)
-                if store.settings.showFooter {
-                    Picker("页脚内容", selection: footerContentBinding) {
-                        ForEach(ReaderFooterContent.allCases, id: \.self) { content in
-                            Text(content.displayName).tag(content)
+                Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
+                HStack(spacing: 16) {
+                    Button {
+                        Task { @MainActor in
+                            do {
+                                webdavMessage = try await webdav.testConnection()
+                            } catch {
+                                webdavMessage = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        if webdav.isTesting {
+                            ProgressView()
+                        } else {
+                            Text("测试连接")
                         }
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("页脚字号 \(Int(store.settings.footerFontSize))")
-                        Slider(value: footerFontSizeBinding, in: 9...16, step: 1)
+                    .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
+                    Spacer()
+                    Button {
+                        Task { @MainActor in
+                            do {
+                                webdavMessage = try await webdav.syncNow()
+                            } catch {
+                                webdavMessage = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        if webdav.isSyncing {
+                            ProgressView()
+                        } else {
+                            Text("立即同步")
+                        }
                     }
+                    .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
                 }
-            } header: {
-                Text("章节名与页脚")
-            } footer: {
-                Text("章节名显示在阅读页左上角，页脚是底部显示章节名与页码的小字，两者互不影响；隐藏页脚后正文可用高度增加。")
-            }
-            Section("背景") {
-                Picker("背景", selection: themeBinding) {
-                    ForEach(ReaderTheme.allCases, id: \.self) { theme in
-                        Text(theme.displayName).tag(theme)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            Section {
-                if store.backgroundImageData != nil {
-                    Toggle("使用自定义背景图片", isOn: useCustomBackgroundBinding)
-                }
-                PhotosPicker(selection: $photoItem, matching: .images) {
-                    Label(
-                        store.backgroundImageData == nil ? "从相册选择背景图片" : "更换背景图片",
-                        systemImage: "photo"
-                    )
-                }
-                if store.settings.useCustomBackground && store.backgroundImageData != nil {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("图片不透明度 \(Int(store.settings.backgroundImageOpacity * 100))%")
-                        Slider(value: backgroundOpacityBinding, in: 0.1...1.0, step: 0.05)
-                        Text("调低更护眼、文字更清晰；调高图片更明显。")
-                            .font(.caption)
+                if let lastSyncAt = webdav.lastSyncAt {
+                    HStack {
+                        Text("上次同步")
+                        Spacer()
+                        Text(lastSyncAt, format: .dateTime.month().day().hour().minute())
                             .foregroundColor(.secondary)
                     }
                 }
-                if store.backgroundImageData != nil {
-                    Button(role: .destructive) {
-                        store.removeCustomBackground()
-                    } label: {
-                        Label("移除自定义背景", systemImage: "trash")
-                    }
+                if !webdav.lastStatus.isEmpty {
+                    Text(webdav.lastStatus)
+                        .font(.footnote)
+                        .foregroundColor(webdav.lastSyncSucceeded == false ? .red : .secondary)
                 }
             } header: {
-                Text("自定义背景")
+                Text("WebDAV 同步")
             } footer: {
-                Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
+                Text("同步书架、阅读进度、书签、阅读设置和书籍内容到远程目录（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
             }
-
-            if showResumeOnLaunch {
-                Section {
-                    TextField("服务器地址，如 https://dav.jianguoyun.com/dav/",
-                              text: $webdav.serverURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("账号", text: $webdav.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码（坚果云填应用密码）", text: $webdav.password)
-                    HStack {
-                        Text("远程目录")
-                        Spacer()
-                        TextField("ink-sync", text: $webdav.remoteDirectory)
-                            .multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
-                    HStack(spacing: 16) {
-                        Button {
-                            Task { @MainActor in
-                                do {
-                                    webdavMessage = try await webdav.testConnection()
-                                } catch {
-                                    webdavMessage = error.localizedDescription
-                                }
-                            }
-                        } label: {
-                            if webdav.isTesting {
-                                ProgressView()
-                            } else {
-                                Text("测试连接")
-                            }
-                        }
-                        .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
-                        Spacer()
-                        Button {
-                            Task { @MainActor in
-                                do {
-                                    webdavMessage = try await webdav.syncNow()
-                                } catch {
-                                    webdavMessage = error.localizedDescription
-                                }
-                            }
-                        } label: {
-                            if webdav.isSyncing {
-                                ProgressView()
-                            } else {
-                                Text("立即同步")
-                            }
-                        }
-                        .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
-                    }
-                    if let lastSyncAt = webdav.lastSyncAt {
-                        HStack {
-                            Text("上次同步")
-                            Spacer()
-                            Text(lastSyncAt, format: .dateTime.month().day().hour().minute())
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    if !webdav.lastStatus.isEmpty {
-                        Text(webdav.lastStatus)
-                            .font(.footnote)
-                            .foregroundColor(webdav.lastSyncSucceeded == false ? .red : .secondary)
-                    }
-                } header: {
-                    Text("WebDAV 同步")
-                } footer: {
-                    Text("同步书架、阅读进度、书签、阅读设置和书籍内容到远程目录（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
-                }
-            }
-        }
-        .onChange(of: photoItem) { _, newItem in
-            guard let newItem else { return }
-            Task { @MainActor in
-                await loadBackgroundPhoto(newItem)
-            }
-        }
-        .alert("提示", isPresented: photoErrorBinding) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(photoError ?? "")
         }
         .alert("WebDAV 同步", isPresented: webdavMessageBinding) {
             Button("好", role: .cancel) {}
@@ -346,86 +219,10 @@ struct ReaderSettingsForm: View {
         }
     }
 
-
     private var webdavMessageBinding: Binding<Bool> {
         Binding(
             get: { webdavMessage != nil },
             set: { if !$0 { webdavMessage = nil } }
-        )
-    }
-
-    private var photoErrorBinding: Binding<Bool> {
-        Binding(
-            get: { photoError != nil },
-            set: { if !$0 { photoError = nil } }
-        )
-    }
-
-    private func loadBackgroundPhoto(_ item: PhotosPickerItem) async {
-        photoError = await loadCustomBackgroundPhoto(item, store: store)
-        photoItem = nil
-    }
-
-    private var themeBinding: Binding<ReaderTheme> {
-        Binding(
-            get: { store.settings.theme },
-            set: { store.settings.theme = $0 }
-        )
-    }
-
-    private var useCustomBackgroundBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.useCustomBackground },
-            set: { store.settings.useCustomBackground = $0 }
-        )
-    }
-
-    private var backgroundOpacityBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.backgroundImageOpacity },
-            set: { store.settings.backgroundImageOpacity = $0 }
-        )
-    }
-
-    private var pageModeBinding: Binding<ReaderPageMode> {
-        Binding(
-            get: { store.settings.pageMode },
-            set: { store.settings.pageMode = $0 }
-        )
-    }
-
-    private var pageAnimationBinding: Binding<ReaderPageAnimation> {
-        Binding(
-            get: { store.settings.pageAnimation },
-            set: { store.settings.pageAnimation = $0 }
-        )
-    }
-
-    private var showChapterHeaderBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.showChapterHeader },
-            set: { store.settings.showChapterHeader = $0 }
-        )
-    }
-
-    private var showFooterBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.showFooter },
-            set: { store.settings.showFooter = $0 }
-        )
-    }
-
-    private var footerContentBinding: Binding<ReaderFooterContent> {
-        Binding(
-            get: { store.settings.footerContent },
-            set: { store.settings.footerContent = $0 }
-        )
-    }
-
-    private var footerFontSizeBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.footerFontSize },
-            set: { store.settings.footerFontSize = $0 }
         )
     }
 
@@ -442,41 +239,6 @@ struct ReaderSettingsForm: View {
             set: { store.settings.keepScreenOn = $0 }
         )
     }
-
-    private var fontSizeBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.fontSize },
-            set: { store.settings.fontSize = $0 }
-        )
-    }
-
-    private var lineSpacingBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.lineSpacing },
-            set: { store.settings.lineSpacing = $0 }
-        )
-    }
-
-    private var sideMarginBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.sideMargin },
-            set: { store.settings.sideMargin = $0 }
-        )
-    }
-
-    private var topMarginBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.topMargin },
-            set: { store.settings.topMargin = $0 }
-        )
-    }
-
-    private var bottomMarginBinding: Binding<Double> {
-        Binding(
-            get: { store.settings.bottomMargin },
-            set: { store.settings.bottomMargin = $0 }
-        )
-    }
 }
 
 // MARK: - 阅读器跳转目标
@@ -489,7 +251,7 @@ struct ReaderTarget: Identifiable {
     var id: String { "\(bookID.uuidString)-\(chapterIndex)-\(pageIndex)" }
 }
 
-// MARK: - 自定义背景相册加载（设置表单与阅读面板共用）
+// MARK: - 自定义背景相册加载（阅读页颜色面板使用）
 
 /// 从相册读图：缩放后转 JPEG 存沙盒，避免原图过大占空间。
 /// 成功返回 nil，失败返回提示文案。
@@ -530,7 +292,7 @@ private let readerPanelBackground = Color(white: 0.12).opacity(0.97)
 private let readerPanelBoxBackground = Color(white: 0.26)
 
 /// 点底栏「颜色」弹出的面板：字体大小、背景色块、亮度调节三组。
-/// 深色半透明，改动即时生效（与设置页表单共用同一份 store.settings）。
+/// 深色半透明，改动即时生效（写入 store.settings 自动落盘）。
 struct ReaderColorPanel: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var brightness: Double = Double(UIScreen.main.brightness)

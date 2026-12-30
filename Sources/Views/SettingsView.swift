@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 设置页：只保留阅读相关设置，全部平铺在一级页面，
-/// 阅读器内「设置」是底部面板（ReaderSettingsPanel），设置项与这里一致。
+/// 设置界面：只保留「阅读（启动继续上次阅读）/ 屏幕常亮 / 同步（WebDAV）」，
+/// 其余阅读设置只在阅读界面底栏的颜色 / 字体 / 设置面板里调整。
 /// 从书架左上角齿轮按钮全屏打开：无动画事务呈现 + 本页淡入，
 /// 关闭时先淡出再无动画 dismiss，不从下往上滑（与打开图书一致）。
 struct SettingsView: View {
@@ -11,7 +11,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            ReaderSettingsForm(showResumeOnLaunch: true)
+            AppSettingsForm()
                 .navigationTitle("设置")
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
