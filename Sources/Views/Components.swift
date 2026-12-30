@@ -149,77 +149,58 @@ struct AppSettingsForm: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("密码（坚果云填应用密码）", text: $webdav.password)
-                HStack {
-                    Text("远程目录")
-                    Spacer()
-                    TextField("book", text: $webdav.remoteDirectory)
-                        .multilineTextAlignment(.trailing)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
-                Button {
-                    if let text = webdav.exportConfigText() {
-                        UIPasteboard.general.string = text
-                        webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
-                    } else {
-                        webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
-                    }
-                } label: {
-                    Text("复制同步配置")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                Button {
-                    if let text = UIPasteboard.general.string,
-                       let message = webdav.importConfigText(text) {
-                        webdavMessage = message
-                    } else {
-                        webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
-                    }
-                } label: {
-                    Text("粘贴同步配置")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                Button {
-                    Task { @MainActor in
-                        do {
-                            webdavMessage = try await webdav.testConnection()
-                        } catch {
-                            webdavMessage = error.localizedDescription
+                // 远程目录不在界面显示：内部用已保存目录（默认 book），
+                // 复制/粘贴配置仍包含目录字段。
+                HStack(spacing: 12) {
+                    syncActionButton("复制同步配置") {
+                        if let text = webdav.exportConfigText() {
+                            UIPasteboard.general.string = text
+                            webdavMessage = "同步配置已复制（含密码，请勿外发），到另一台设备点「粘贴同步配置」即可填入。"
+                        } else {
+                            webdavMessage = "请先填写服务器地址和账号，再复制同步配置。"
                         }
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("测试连接")
-                        if webdav.isTesting {
-                            ProgressView()
+                    syncActionButton("粘贴同步配置") {
+                        if let text = UIPasteboard.general.string,
+                           let message = webdav.importConfigText(text) {
+                            webdavMessage = message
+                        } else {
+                            webdavMessage = "剪贴板里没有可识别的同步配置。请先在另一台设备点「复制同步配置」，再回来粘贴。"
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
                 }
-                .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
-                Button {
-                    Task { @MainActor in
-                        do {
-                            webdavMessage = try await webdav.syncNow()
-                        } catch {
-                            webdavMessage = error.localizedDescription
+                HStack(spacing: 12) {
+                    // 测试/同步互斥防并发，但不用 .disabled 串联变灰：
+                    // 忙碌时只被点的键转圈，另一键外观不变、仅不可点。
+                    syncActionButton("测试连接",
+                                     isLoading: webdav.isTesting,
+                                     isDimmed: !webdav.isConfigured)
+                    {
+                        guard !webdav.isTesting, !webdav.isSyncing, webdav.isConfigured else { return }
+                        Task { @MainActor in
+                            do {
+                                webdavMessage = try await webdav.testConnection()
+                            } catch {
+                                webdavMessage = error.localizedDescription
+                            }
                         }
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("立即同步")
-                        if webdav.isSyncing {
-                            ProgressView()
+                    .allowsHitTesting(!webdav.isTesting && !webdav.isSyncing && webdav.isConfigured)
+                    syncActionButton("立即同步",
+                                     isLoading: webdav.isSyncing,
+                                     isDimmed: !webdav.isConfigured)
+                    {
+                        guard !webdav.isSyncing, !webdav.isTesting, webdav.isConfigured else { return }
+                        Task { @MainActor in
+                            do {
+                                webdavMessage = try await webdav.syncNow()
+                            } catch {
+                                webdavMessage = error.localizedDescription
+                            }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .allowsHitTesting(!webdav.isSyncing && !webdav.isTesting && webdav.isConfigured)
                 }
-                .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
                 if let lastSyncAt = webdav.lastSyncAt {
                     HStack {
                         Text("上次同步")
@@ -236,7 +217,7 @@ struct AppSettingsForm: View {
             } header: {
                 Text("WebDAV 同步")
             } footer: {
-                Text("同步书架、阅读进度、书签、阅读设置和书籍内容到远程目录（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
+                Text("同步书架、阅读进度、书签、阅读设置和书籍内容到云端（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
             }
         }
         .alert("WebDAV 同步", isPresented: webdavMessageBinding) {
@@ -244,6 +225,32 @@ struct AppSettingsForm: View {
         } message: {
             Text(webdavMessage ?? "")
         }
+    }
+
+
+    /// 同步节左右双键：每键独立圆角底、独立点击区与高亮，
+    /// borderless 避开 Form 整行点击联动；转圈只在被点的键上。
+    private func syncActionButton(_ title: String,
+                                  isLoading: Bool = false,
+                                  isDimmed: Bool = false,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(Color.accentColor.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.borderless)
+        .foregroundColor(.accentColor)
+        .opacity(isDimmed ? 0.35 : 1)
     }
 
     private var webdavMessageBinding: Binding<Bool> {
