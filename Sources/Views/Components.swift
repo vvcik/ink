@@ -121,8 +121,10 @@ struct ReaderSettingsForm: View {
     /// 设置页一级平铺时显示「启动后继续上次阅读」；阅读器内表单不显示
     var showResumeOnLaunch: Bool = false
     @EnvironmentObject private var store: LibraryStore
+    @ObservedObject private var webdav = WebDAVSyncManager.shared
     @State private var photoItem: PhotosPickerItem? = nil
     @State private var photoError: String? = nil
+    @State private var webdavMessage: String? = nil
 
     var body: some View {
         Form {
@@ -160,24 +162,12 @@ struct ReaderSettingsForm: View {
                 Text("开启后，停留在阅读页时屏幕不会自动熄灭；离开阅读页自动恢复。")
             }
             Section {
-                HStack(spacing: 10) {
-                    ForEach(ReaderFontFamily.allCases, id: \.self) { family in
-                        fontBlock(family)
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                .onAppear {
-                    // 宋体/仿宋是 iOS 可下载字体，提前请求下载，
-                    // 完成后预览与正文自动换成真字体。
-                    ReaderFontFamily.allCases.forEach { $0.ensureDownloaded() }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .readerFontDidDownload)) { _ in
-                    store.objectWillChange.send()
-                }
+                InkFontPanel(style: .settings)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
             } header: {
                 Text("字体")
             } footer: {
-                Text("宋体、仿宋为系统可下载字体，首次选择需联网下载，完成后自动生效并重新分页，阅读位置保持不变。")
+                Text("宋体、仿宋为系统可下载字体，首次选择需联网下载，完成后自动生效。点「导入字体」可添加 ttf/otf 字体文件，长按已导入字体可删除。")
             }
             Section("字号 \(Int(store.settings.fontSize))") {
                 Slider(value: fontSizeBinding, in: 14...30, step: 1)
@@ -262,6 +252,81 @@ struct ReaderSettingsForm: View {
             } footer: {
                 Text("图片会拷贝存到应用内，叠在上面选的底色之上显示。")
             }
+
+            if showResumeOnLaunch {
+                Section {
+                    TextField("服务器地址，如 https://dav.jianguoyun.com/dav/",
+                              text: $webdav.serverURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("账号", text: $webdav.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("密码（坚果云填应用密码）", text: $webdav.password)
+                    HStack {
+                        Text("远程目录")
+                        Spacer()
+                        TextField("ink-sync", text: $webdav.remoteDirectory)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Toggle("自动同步", isOn: $webdav.autoSyncEnabled)
+                    HStack(spacing: 16) {
+                        Button {
+                            Task { @MainActor in
+                                do {
+                                    webdavMessage = try await webdav.testConnection()
+                                } catch {
+                                    webdavMessage = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            if webdav.isTesting {
+                                ProgressView()
+                            } else {
+                                Text("测试连接")
+                            }
+                        }
+                        .disabled(webdav.isTesting || webdav.isSyncing || !webdav.isConfigured)
+                        Spacer()
+                        Button {
+                            Task { @MainActor in
+                                do {
+                                    webdavMessage = try await webdav.syncNow()
+                                } catch {
+                                    webdavMessage = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            if webdav.isSyncing {
+                                ProgressView()
+                            } else {
+                                Text("立即同步")
+                            }
+                        }
+                        .disabled(webdav.isSyncing || webdav.isTesting || !webdav.isConfigured)
+                    }
+                    if let lastSyncAt = webdav.lastSyncAt {
+                        HStack {
+                            Text("上次同步")
+                            Spacer()
+                            Text(lastSyncAt, format: .dateTime.month().day().hour().minute())
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if !webdav.lastStatus.isEmpty {
+                        Text(webdav.lastStatus)
+                            .font(.footnote)
+                            .foregroundColor(webdav.lastSyncSucceeded == false ? .red : .secondary)
+                    }
+                } header: {
+                    Text("WebDAV 同步")
+                } footer: {
+                    Text("同步书架、阅读进度、书签、阅读设置和书籍内容到远程目录（清单 sync.json + books/ 章节文件）。自动同步在启动、退到后台、进度变化后触发。密码只存本机钥匙串。坚果云请在官网「账户信息-安全选项」生成应用密码填写，不要填登录密码。http 地址为明文传输，建议用 https。")
+                }
+            }
         }
         .onChange(of: photoItem) { _, newItem in
             guard let newItem else { return }
@@ -274,43 +339,19 @@ struct ReaderSettingsForm: View {
         } message: {
             Text(photoError ?? "")
         }
+        .alert("WebDAV 同步", isPresented: webdavMessageBinding) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(webdavMessage ?? "")
+        }
     }
 
-    /// 字体横向选项块：名称+示例字用该字体显示，选中描边+对勾。
-    private func fontBlock(_ family: ReaderFontFamily) -> some View {
-        let selected = store.settings.fontFamily == family
-        return Button {
-            family.ensureDownloaded()
-            store.settings.fontFamily = family
-        } label: {
-            VStack(spacing: 4) {
-                Text(family.displayName)
-                    .font(family.swiftUIFont(size: 17, weight: .bold))
-                    .foregroundColor(.primary)
-                Text("永和九年")
-                    .font(family.swiftUIFont(size: 14))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
-            .overlay(alignment: .topTrailing) {
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(.accentColor)
-                        .padding(4)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("字体：\(family.displayName)")
+
+    private var webdavMessageBinding: Binding<Bool> {
+        Binding(
+            get: { webdavMessage != nil },
+            set: { if !$0 { webdavMessage = nil } }
+        )
     }
 
     private var photoErrorBinding: Binding<Bool> {
@@ -665,68 +706,6 @@ struct ReaderColorPanel: View {
                 UIScreen.main.brightness = CGFloat($0)
             }
         )
-    }
-}
-
-/// 点底栏「字体」弹出的面板：系统 / 宋体 / 仿宋横向三块，
-/// 每块用该字体预览名称与示例字，选中高亮，改动即时生效并重新分页。
-/// 宋体/仿宋是 iOS 可下载字体，打开面板即请求下载，
-/// 下载完成靠通知刷新预览（正文由阅读页监听同一通知重分页）。
-struct ReaderFontPanel: View {
-    @EnvironmentObject private var store: LibraryStore
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(ReaderFontFamily.allCases, id: \.self) { family in
-                fontBlock(family)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(readerPanelBackground)
-        .foregroundColor(.white)
-        .environment(\.colorScheme, .dark)
-        .onAppear {
-            ReaderFontFamily.allCases.forEach { $0.ensureDownloaded() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .readerFontDidDownload)) { _ in
-            store.objectWillChange.send()
-        }
-    }
-
-    private func fontBlock(_ family: ReaderFontFamily) -> some View {
-        let selected = store.settings.fontFamily == family
-        return Button {
-            family.ensureDownloaded()
-            store.settings.fontFamily = family
-        } label: {
-            VStack(spacing: 4) {
-                Text(family.displayName)
-                    .font(family.swiftUIFont(size: 17, weight: .bold))
-                Text("永和九年")
-                    .font(family.swiftUIFont(size: 14))
-                    .foregroundColor(.white.opacity(0.85))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(selected ? Color(white: 0.34) : readerPanelBoxBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
-            .overlay(alignment: .topTrailing) {
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(.accentColor)
-                        .padding(4)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("字体：\(family.displayName)")
     }
 }
 

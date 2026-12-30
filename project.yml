@@ -22,6 +22,7 @@ targets:
       - Sources/Services/LibraryStore.swift
       - Sources/Services/TextImporter.swift
       - Sources/Services/EPUBImporter.swift
+      - Sources/Services/WebDAVSync.swift
       - Sources/Views/BookshelfView.swift
       - Sources/Views/ReaderView.swift
       - Sources/Views/ReaderPaginator.swift
@@ -46,6 +47,10 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
+        # WebDAV 同步允许 http 服务器（自建 NAS 等常只有 http）；
+        # http 为明文传输，账号密码与书籍内容不加密，建议优先用 https
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchScreen: {}

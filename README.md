@@ -16,9 +16,19 @@
   翻页模式左右滑动或点屏幕左右两侧翻页（跨章自动衔接，底部显示页码与章节进度），
   也可切换上下滚动模式；目录跳转、书签、进度自动保存；
   宣纸/纯白/护眼/夜间四种预设背景，或从相册选图片做自定义背景（不透明度可调）；
-  字号/行距可调；字体可选系统/宋体/仿宋（底栏「字体」）；
+  字号/行距可调；字体可选系统/华康苹方/宋体/仿宋，也可导入 ttf/otf
+  字体文件（底栏「字体」或设置页「字体」）；
   可设置阅读时屏幕常亮
 - 数据全部存在本机 Documents（JSON），可通过「文件」App 备份
+- WebDAV 同步（设置页底部）：填服务器地址/账号/密码后，书架、阅读进度、
+  书签、阅读设置与书籍内容同步到远程目录（默认 `ink-sync/`，清单 `sync.json`
+  + `books/` 下每本书的章节文件）；启动、退到后台、进度变化后自动同步，
+  也可手动「立即同步」；删书/删书签会同步删除，不会复活。
+  密码只存本机钥匙串（Keychain）。坚果云需填官网生成的「应用密码」，
+  不是登录密码。支持 http 服务器（Info.plist 已开 ATS 例外
+  `NSAllowsArbitraryLoads`），但 http 是明文传输，建议优先用 https。
+  自定义背景图片与导入的字体文件不同步（字体选择会同步，
+  另一台没导入同款字体时自动回退系统字体，导入后自动生效）
 
 > 本仓库通过 GitHub Actions 在 macOS runner 上构建**未签名** `.ipa`，
 > 再由你自己用 TrollStore / AltStore / SideStore 等工具签名侧载。
@@ -98,7 +108,7 @@ project.yml                     XcodeGen 工程定义（单 target、显式源�
 Sources/                        SwiftUI 版（iOS 17+）
   App/                          入口与两栏 Tab（书架/设置）
   Models/                       书籍/章节/书签/阅读设置
-  Services/                     持久化、TXT/EPUB 导入、全局状态
+  Services/                     持久化、TXT/EPUB 导入、全局状态、WebDAV 同步
   Views/                        书架/详情/设置/阅读器/文件选择器
 Legacy/                         iOS 12 UIKit 版源码（已停更，不再构建）
 Resources/Assets.xcassets       图标与强调色

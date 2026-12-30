@@ -310,6 +310,10 @@ final class ImportedFontStore: ObservableObject {
 /// 每块用该字体预览名称与示例字，选中高亮，改动即时生效并重新分页。
 /// 自定义字体长按可删除。
 struct InkFontPanel: View {
+    /// panel：阅读页底栏深色面板；settings：设置页表单内嵌（自适应深浅色）。
+    enum Style { case panel, settings }
+    var style: Style = .panel
+
     @EnvironmentObject private var store: LibraryStore
     @ObservedObject private var fontStore = ImportedFontStore.shared
     @State private var showingImporter = false
@@ -334,12 +338,11 @@ struct InkFontPanel: View {
                 }
                 importBlock
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, style == .panel ? 16 : 0)
         }
-        .padding(.vertical, 12)
-        .background(Color(white: 0.12).opacity(0.97))
-        .foregroundColor(.white)
-        .environment(\.colorScheme, .dark)
+        .padding(.vertical, style == .panel ? 12 : 2)
+        .background(style == .panel ? Color(white: 0.12).opacity(0.97) : Color.clear)
+        .foregroundColor(style == .panel ? .white : .primary)
         .onAppear {
             fontStore.registerAll()
             Self.builtInFamilies.forEach { $0.ensureDownloaded() }
@@ -437,11 +440,11 @@ struct InkFontPanel: View {
                     .lineLimit(1)
                 Text("永和九年")
                     .font(family.swiftUIFont(size: 14))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor(style == .panel ? .white.opacity(0.85) : .secondary)
                     .lineLimit(1)
             }
             .frame(width: 92, height: 56)
-            .background(selected ? Color(white: 0.34) : Color(white: 0.26))
+            .background(blockBackground(selected: selected))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
@@ -461,6 +464,13 @@ struct InkFontPanel: View {
         .accessibilityLabel("字体：\(title)")
     }
 
+    private func blockBackground(selected: Bool) -> Color {
+        if style == .panel {
+            return selected ? Color(white: 0.34) : Color(white: 0.26)
+        }
+        return Color.primary.opacity(selected ? 0.16 : 0.07)
+    }
+
     private var importBlock: some View {
         Button {
             showingImporter = true
@@ -470,15 +480,15 @@ struct InkFontPanel: View {
                     .font(.system(size: 17, weight: .semibold))
                 Text("导入字体")
                     .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor(style == .panel ? .white.opacity(0.85) : .secondary)
                     .lineLimit(1)
             }
             .frame(width: 92, height: 56)
-            .background(Color(white: 0.26))
+            .background(blockBackground(selected: false))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .stroke(style == .panel ? Color.white.opacity(0.25) : Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
             .contentShape(Rectangle())
         }

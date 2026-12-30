@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// 全局状态：书架 / 书签 / 阅读设置，JSON 持久化到 Documents。
@@ -10,8 +11,17 @@ final class LibraryStore: ObservableObject {
         didSet { FileStore.save(bookmarks, to: "bookmarks.json") }
     }
     @Published var settings: ReaderSettings = ReaderSettings() {
-        didSet { FileStore.save(settings, to: "settings.json") }
+        didSet {
+            FileStore.save(settings, to: "settings.json")
+            // 本机改设置记时间戳供 WebDAV 同步比大小；
+            // 应用远程设置时不记，避免把远程时间戳冲掉
+            if !isApplyingRemoteSync {
+                WebDAVSyncManager.shared.noteSettingsChanged()
+            }
+        }
     }
+    /// 正在应用 WebDAV 同步合并结果（抑制设置变更通知）
+    private(set) var isApplyingRemoteSync = false
     /// 已加载到内存的目录缓存：bookID -> 章节列表
     @Published private(set) var chaptersByBook: [UUID: [Chapter]] = [:]
     /// 自定义阅读背景图片数据（存 Documents/background-image.data）
@@ -28,6 +38,31 @@ final class LibraryStore: ObservableObject {
         if settings.useCustomBackground && backgroundImageData == nil {
             settings.useCustomBackground = false
         }
+        WebDAVSyncManager.shared.attach(store: self)
+    }
+
+    // MARK: - WebDAV 同步应用
+
+    /// 把同步合并后的书架/书签/设置应用到本地。
+    /// settings 为 nil 表示远程设置不比本机新，保持本机设置。
+    func applySyncedState(books newBooks: [Book],
+                          bookmarks newBookmarks: [Bookmark],
+                          settings newSettings: ReaderSettings?,
+                          invalidatedChapterBookIDs: Set<UUID>) {
+        isApplyingRemoteSync = true
+        books = newBooks
+        bookmarks = newBookmarks
+        if let newSettings {
+            settings = newSettings
+            // 自定义背景图片不同步：本机没图片时回落预设背景显示
+            if settings.useCustomBackground && backgroundImageData == nil {
+                settings.useCustomBackground = false
+            }
+        }
+        for id in invalidatedChapterBookIDs {
+            chaptersByBook[id] = nil
+        }
+        isApplyingRemoteSync = false
     }
 
     // MARK: - 自定义背景
@@ -71,7 +106,9 @@ final class LibraryStore: ObservableObject {
             return false
         }
         books.insert(book, at: 0) // didSet 同步写 books.json
-        return FileStore.save(books, to: "books.json")
+        let saved = FileStore.save(books, to: "books.json")
+        if saved { WebDAVSyncManager.shared.noteLibraryChanged() }
+        return saved
     }
 
     func deleteBook(_ book: Book) {
@@ -79,6 +116,8 @@ final class LibraryStore: ObservableObject {
         bookmarks.removeAll { $0.bookID == book.id }
         chaptersByBook[book.id] = nil
         FileStore.deleteBookFiles(bookID: book.id)
+        // 记 tombstone 同步删除远程，避免被其他设备同步回来
+        WebDAVSyncManager.shared.noteBookDeleted(id: book.id)
     }
 
     func updateProgress(bookID: UUID, chapterIndex: Int, pageIndex: Int = 0) {
@@ -86,6 +125,8 @@ final class LibraryStore: ObservableObject {
         books[index].lastReadChapterIndex = chapterIndex
         books[index].lastReadPageIndex = max(0, pageIndex)
         books[index].lastReadAt = Date()
+        // 进度变化防抖 30 秒后自动同步
+        WebDAVSyncManager.shared.noteProgressChanged()
     }
 
     // MARK: - 目录与正文
@@ -128,6 +169,7 @@ final class LibraryStore: ObservableObject {
             $0.bookID == book.id && $0.chapterIndex == chapter.index
         }) {
             bookmarks.removeAll { $0.id == existing.id }
+            WebDAVSyncManager.shared.noteBookmarkDeleted(id: existing.id)
         } else {
             bookmarks.append(Bookmark(
                 bookID: book.id,
@@ -135,10 +177,12 @@ final class LibraryStore: ObservableObject {
                 chapterTitle: chapter.title,
                 excerpt: String(excerpt.prefix(80))
             ))
+            WebDAVSyncManager.shared.noteLibraryChanged()
         }
     }
 
     func deleteBookmark(id: UUID) {
         bookmarks.removeAll { $0.id == id }
+        WebDAVSyncManager.shared.noteBookmarkDeleted(id: id)
     }
 }
