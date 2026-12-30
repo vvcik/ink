@@ -17,8 +17,11 @@ struct ReaderView: View {
 
     /// 打开/关闭阅读页的淡入淡出（不用系统从下往上滑入）
     @State private var contentOpacity: Double = 0
-    @State private var contentScale: CGFloat = 0.98
     @State private var didFadeIn = false
+    /// 淡入动画是否已结束：结束前不做相邻章预分页等重活，避免掉帧
+    @State private var fadeInCompleted = false
+    /// 目录/书签列表是否已可构建：先淡入不透明背景，动画后再建列表
+    @State private var tocContentReady = false
     @State private var isClosing = false
 
     @State private var chapterIndex: Int
@@ -189,14 +192,14 @@ struct ReaderView: View {
                 tocSheet
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(.systemBackground).ignoresSafeArea())
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .transition(.opacity)
                     .zIndex(10)
             }
         }
-        // 打开淡入 / 关闭淡出（轻微缩放），呈现背景透明，
+        // 打开淡入 / 关闭淡出（纯 opacity，不缩放：全屏文本层缩放
+        // 重绘贵且顶/底栏位置会上下跳），呈现背景透明，
         // 淡入淡出时能看到底下的书架，不闪黑。
         .opacity(contentOpacity)
-        .scaleEffect(contentScale)
         // 淡入完成前不接收触摸，避免透明状态下误触翻页/工具栏
         .allowsHitTesting(contentOpacity == 1)
         .presentationBackground(.clear)
@@ -254,9 +257,14 @@ struct ReaderView: View {
         let delay: TimeInterval = presentationAnimated ? 0.38 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard !isClosing else { return }
-            withAnimation(.easeInOut(duration: 0.25)) {
+            withAnimation(.easeInOut(duration: 0.2)) {
                 contentOpacity = 1
-                contentScale = 1
+            }
+            // 淡入结束后再补相邻章预分页，动画期间不做重活
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                guard !isClosing else { return }
+                fadeInCompleted = true
+                refreshAdjacentPages()
             }
         }
     }
@@ -265,11 +273,10 @@ struct ReaderView: View {
     private func closeReader() {
         guard !isClosing else { return }
         isClosing = true
-        withAnimation(.easeInOut(duration: 0.25)) {
+        withAnimation(.easeInOut(duration: 0.2)) {
             contentOpacity = 0
-            contentScale = 0.98
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -400,10 +407,16 @@ struct ReaderView: View {
             }
             HStack(spacing: 0) {
                 barButton(title: "目录", icon: "list.bullet", disabled: chapters.isEmpty) {
-                    withAnimation(.easeInOut(duration: 0.25)) {
+                    tocContentReady = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
                         activePanel = .none
                         tocShowsBookmarks = false
                         showingTOC = true
+                    }
+                    // 列表（两千多章）等淡入结束再构建，
+                    // 避免构建 + 定位当前章和淡入抢主线程掉帧
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        if showingTOC { tocContentReady = true }
                     }
                 }
                 barButton(title: "颜色", icon: "paintpalette", disabled: false) {
@@ -847,6 +860,9 @@ struct ReaderView: View {
 
     /// 预分页相邻章，供平移动画跨章拖动；仅平移动画时计算
     private func refreshAdjacentPages() {
+        // 打开淡入期间跳过（两章 CoreText 分页是重活，会掉帧），
+        // fadeInIfNeeded 在淡入结束后会补调一次
+        guard fadeInCompleted else { return }
         guard store.settings.pageAnimation == .slide,
               isPageMode,
               contentSize.width > 40, contentSize.height > 40,
@@ -1138,7 +1154,10 @@ struct ReaderView: View {
                 .labelsHidden()
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                if tocShowsBookmarks {
+                if !tocContentReady {
+                    // 淡入期间只显示不透明背景 + 页签，列表稍后出现
+                    Spacer()
+                } else if tocShowsBookmarks {
                     bookmarksList
                 } else {
                     chapterList
@@ -1149,7 +1168,7 @@ struct ReaderView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
-                        withAnimation(.easeInOut(duration: 0.25)) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
                             showingTOC = false
                         }
                     }
@@ -1163,7 +1182,7 @@ struct ReaderView: View {
             List(chapters) { chapter in
                 Button {
                     jumpToChapter(chapter.index)
-                    withAnimation(.easeInOut(duration: 0.25)) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
                         showingTOC = false
                     }
                 } label: {
@@ -1182,7 +1201,9 @@ struct ReaderView: View {
                 .id(chapter.index)
             }
             .onAppear {
-                proxy.scrollTo(chapterIndex, anchor: .center)
+                DispatchQueue.main.async {
+                    proxy.scrollTo(chapterIndex, anchor: .center)
+                }
             }
         }
     }
@@ -1201,7 +1222,7 @@ struct ReaderView: View {
                 ForEach(bookmarks) { bookmark in
                     Button {
                         jumpToChapter(bookmark.chapterIndex)
-                        withAnimation(.easeInOut(duration: 0.25)) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
                             showingTOC = false
                         }
                     } label: {

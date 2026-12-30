@@ -94,6 +94,17 @@ struct BookshelfView: View {
                 importingOverlay
             }
         }
+        .onAppear {
+            // 空闲时预热最近读的书的章节缓存（两千多章 JSON 解码较重），
+            // 点开时不再同步解码卡住淡入首帧
+            if let recent = store.books
+                .filter({ $0.lastReadAt != nil })
+                .max(by: { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    _ = store.chapters(for: recent.id)
+                }
+            }
+        }
         .onOpenURL { url in
             // 在「文件」等 App 里「用 ink 打开」TXT / EPUB 时走这里
             importURLs([url], cleanupCopies: false)
