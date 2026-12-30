@@ -125,7 +125,7 @@ final class LibraryStore: ObservableObject {
         books[index].lastReadChapterIndex = chapterIndex
         books[index].lastReadPageIndex = max(0, pageIndex)
         books[index].lastReadAt = Date()
-        // 进度变化防抖 30 秒后自动同步
+        // 进度变化防抖 60 秒合并后只同步阅读足迹（轻量省电）
         WebDAVSyncManager.shared.noteProgressChanged()
     }
 
@@ -141,6 +141,8 @@ final class LibraryStore: ObservableObject {
     func saveChapters(_ chapters: [Chapter], for bookID: UUID) {
         chaptersByBook[bookID] = chapters
         FileStore.saveChapters(chapters, bookID: bookID)
+        // 章节内容变化需全量同步（哈希基线此时已过期，靠待同步标记兜底）
+        WebDAVSyncManager.shared.noteLibraryChanged()
         if let index = books.firstIndex(where: { $0.id == bookID }),
            books[index].totalChapters != chapters.count {
             books[index].totalChapters = chapters.count
@@ -177,7 +179,7 @@ final class LibraryStore: ObservableObject {
                 chapterTitle: chapter.title,
                 excerpt: String(excerpt.prefix(80))
             ))
-            WebDAVSyncManager.shared.noteLibraryChanged()
+            WebDAVSyncManager.shared.noteFootprintChanged()
         }
     }
 

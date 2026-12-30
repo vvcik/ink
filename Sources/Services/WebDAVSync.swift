@@ -112,6 +112,47 @@ struct SyncManifest: Codable, Sendable {
     }
 }
 
+/// 轻量足迹文件 footprint.json：书本无增减时只同步它（几 KB），
+/// 不传章节文件、不动全量清单 sync.json。
+/// libraryFingerprint 记录生成足迹时的书集指纹（书 id 集合 + 章节哈希），
+/// 本机书集与之不一致说明某边增删了书或章节内容变了，需升级全量同步。
+struct SyncFootprint: Codable, Sendable {
+    struct BookProgress: Codable, Sendable {
+        var bookID: UUID
+        var chapterIndex: Int
+        var pageIndex: Int
+        var lastReadAt: Date?
+    }
+
+    var version: Int = 1
+    var updatedAt: Date = Date()
+    var libraryFingerprint: String = ""
+    var books: [BookProgress] = []
+    var bookmarks: [Bookmark] = []
+    var bookmarkTombstones: [SyncTombstone] = []
+    var settings: ReaderSettings? = nil
+    var settingsUpdatedAt: Date? = nil
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        libraryFingerprint = try container.decodeIfPresent(String.self, forKey: .libraryFingerprint) ?? ""
+        books = try container.decodeIfPresent([BookProgress].self, forKey: .books) ?? []
+        bookmarks = try container.decodeIfPresent([Bookmark].self, forKey: .bookmarks) ?? []
+        bookmarkTombstones = try container.decodeIfPresent([SyncTombstone].self, forKey: .bookmarkTombstones) ?? []
+        settings = try container.decodeIfPresent(ReaderSettings.self, forKey: .settings)
+        settingsUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .settingsUpdatedAt)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, updatedAt, libraryFingerprint, books
+        case bookmarks, bookmarkTombstones, settings, settingsUpdatedAt
+    }
+}
+
 /// 本机同步状态（Documents/webdav-sync.json，不含密码）。
 struct WebDAVLocalState: Codable {
     var serverURL: String = ""
@@ -127,6 +168,25 @@ struct WebDAVLocalState: Codable {
     var bookmarkTombstones: [SyncTombstone] = []
     /// 上次同步完成时每本书章节文件的哈希，用于判断哪边改过内容
     var syncedContentHashes: [String: String] = [:]
+    /// 上次同步完成时的书集指纹（书 id 集合 + 章节哈希）。
+    /// 与当前书集指纹一致 = 书本无增减、章节内容没变，只需同步足迹。
+    var syncedLibraryFingerprint: String? = nil
+    /// 上次同步完成时的足迹指纹（进度/书签/设置内容哈希）。
+    /// 与当前足迹指纹一致 = 本机足迹没变，自动同步可直接跳过不发请求。
+    var syncedFootprintFingerprint: String? = nil
+    /// footprint.json 的条件请求校验值（ETag / Last-Modified），304 时跳过下载
+    var footprintETag: String? = nil
+    var footprintLastModified: String? = nil
+    /// sync.json 的条件请求校验值：启动时轻量探活，
+    /// 旧版设备只写 sync.json 时靠它发现并合并，不丢进度。
+    var manifestETag: String? = nil
+    var manifestLastModified: String? = nil
+    var manifestUpdatedAt: Date? = nil
+    /// 已确认存在的远程目录标识（服务器+账号+目录），确认过后不再每次 MKCOL
+    var confirmedDirectoryKey: String? = nil
+    /// 本机有未全量同步的书集变更（增删书/章节内容改动）。
+    /// 章节内容改动不改变已存哈希，靠这个标记兜底不漏同步。
+    var libraryChangePending: Bool = false
 
     init() {}
 
@@ -143,12 +203,25 @@ struct WebDAVLocalState: Codable {
         bookTombstones = try container.decodeIfPresent([SyncTombstone].self, forKey: .bookTombstones) ?? []
         bookmarkTombstones = try container.decodeIfPresent([SyncTombstone].self, forKey: .bookmarkTombstones) ?? []
         syncedContentHashes = try container.decodeIfPresent([String: String].self, forKey: .syncedContentHashes) ?? [:]
+        syncedLibraryFingerprint = try container.decodeIfPresent(String.self, forKey: .syncedLibraryFingerprint)
+        syncedFootprintFingerprint = try container.decodeIfPresent(String.self, forKey: .syncedFootprintFingerprint)
+        footprintETag = try container.decodeIfPresent(String.self, forKey: .footprintETag)
+        footprintLastModified = try container.decodeIfPresent(String.self, forKey: .footprintLastModified)
+        manifestETag = try container.decodeIfPresent(String.self, forKey: .manifestETag)
+        manifestLastModified = try container.decodeIfPresent(String.self, forKey: .manifestLastModified)
+        manifestUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .manifestUpdatedAt)
+        confirmedDirectoryKey = try container.decodeIfPresent(String.self, forKey: .confirmedDirectoryKey)
+        libraryChangePending = try container.decodeIfPresent(Bool.self, forKey: .libraryChangePending) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
         case serverURL, username, remoteDirectory, autoSyncEnabled
         case lastSyncAt, lastStatus, lastSyncSucceeded, settingsUpdatedAt
         case bookTombstones, bookmarkTombstones, syncedContentHashes
+        case syncedLibraryFingerprint, syncedFootprintFingerprint
+        case footprintETag, footprintLastModified
+        case manifestETag, manifestLastModified, manifestUpdatedAt
+        case confirmedDirectoryKey, libraryChangePending
     }
 }
 
@@ -204,19 +277,32 @@ struct WebDAVClient {
     let username: String
     let password: String
 
+    /// 轻量请求（足迹/清单/探活）用短超时，失败早退省电；
+    /// 章节文件传输才放宽（见 request 的 timeout 参数）。
     private var session: URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 600
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 120
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }
 
     func request(method: String, url: URL, body: Data? = nil,
                  headers: [String: String] = [:]) async throws -> (Data, Int) {
+        let (data, status, _) = try await requestWithHeaders(
+            method: method, url: url, body: body, headers: headers)
+        return (data, status)
+    }
+
+    /// 带响应头的版本：条件请求要读 ETag / Last-Modified。
+    /// timeout 为单请求超时（秒），大文件传输时传大值。
+    func requestWithHeaders(method: String, url: URL, body: Data? = nil,
+                            headers: [String: String] = [:],
+                            timeout: TimeInterval = 20) async throws -> (Data, Int, [String: String]) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
+        request.timeoutInterval = timeout
         if !username.isEmpty {
             let credential = Data("\(username):\(password)".utf8).base64EncodedString()
             request.setValue("Basic \(credential)", forHTTPHeaderField: "Authorization")
@@ -229,7 +315,13 @@ struct WebDAVClient {
             guard let http = response as? HTTPURLResponse else {
                 throw WebDAVSyncError.network("服务器响应异常")
             }
-            return (data, http.statusCode)
+            var responseHeaders: [String: String] = [:]
+            for (key, value) in http.allHeaderFields {
+                if let key = key as? String, let value = value as? String {
+                    responseHeaders[key.lowercased()] = value
+                }
+            }
+            return (data, http.statusCode, responseHeaders)
         } catch let error as WebDAVSyncError {
             throw error
         } catch let error as URLError {
@@ -277,17 +369,29 @@ final class WebDAVSyncManager: ObservableObject {
     static let shared = WebDAVSyncManager()
 
     @Published var serverURL: String = "" {
-        didSet { state.serverURL = serverURL; persistState() }
+        didSet {
+            state.serverURL = serverURL
+            if oldValue != serverURL { invalidateSyncBaseline() }
+            persistState()
+        }
     }
     @Published var username: String = "" {
-        didSet { state.username = username; persistState() }
+        didSet {
+            state.username = username
+            if oldValue != username { invalidateSyncBaseline() }
+            persistState()
+        }
     }
     /// 密码只存 Keychain
     @Published var password: String = "" {
         didSet { KeychainStore.save(password, account: "password") }
     }
     @Published var remoteDirectory: String = "book" {
-        didSet { state.remoteDirectory = remoteDirectory; persistState() }
+        didSet {
+            state.remoteDirectory = remoteDirectory
+            if oldValue != remoteDirectory { invalidateSyncBaseline() }
+            persistState()
+        }
     }
     @Published var autoSyncEnabled: Bool = true {
         didSet { state.autoSyncEnabled = autoSyncEnabled; persistState() }
@@ -301,7 +405,25 @@ final class WebDAVSyncManager: ObservableObject {
     private var state = WebDAVLocalState()
     private weak var store: LibraryStore?
     private var debounceTask: Task<Void, Never>? = nil
+    private var debounceFireAt: Date? = nil
+    private var debouncePendingSince: Date? = nil
     private var syncAgainRequested = false
+    /// 自动同步失败退避（仅内存：重启后重置）：连续失败次数与下次允许时间
+    private var consecutiveAutoFailures = 0
+    private var nextAutoSyncAllowedAt: Date? = nil
+
+    /// 换了服务器/账号/目录：旧基线（指纹/校验值/目录确认）全部作废，
+    /// 下次同步走全量对齐，避免拿旧服务器的指纹误判「已是最新」。
+    private func invalidateSyncBaseline() {
+        state.syncedLibraryFingerprint = nil
+        state.syncedFootprintFingerprint = nil
+        state.footprintETag = nil
+        state.footprintLastModified = nil
+        state.manifestETag = nil
+        state.manifestLastModified = nil
+        state.manifestUpdatedAt = nil
+        state.confirmedDirectoryKey = nil
+    }
 
     private init() {
         state = FileStore.load(WebDAVLocalState.self, from: "webdav-sync.json") ?? WebDAVLocalState()
@@ -407,44 +529,84 @@ final class WebDAVSyncManager: ObservableObject {
     func noteSettingsChanged() {
         state.settingsUpdatedAt = Date()
         persistState()
-        scheduleAutoSync()
+        scheduleAutoSync(delay: 60)
     }
 
+    /// 阅读足迹变化（进度/书签）：防抖 60 秒合并多次变化，只同步足迹文件。
     func noteProgressChanged() {
-        scheduleAutoSync()
+        scheduleAutoSync(delay: 60)
     }
 
+    func noteFootprintChanged() {
+        scheduleAutoSync(delay: 60)
+    }
+
+    /// 书本增减/章节内容变化：需要全量同步，防抖稍短。
     func noteLibraryChanged() {
-        scheduleAutoSync()
+        state.libraryChangePending = true
+        persistState()
+        scheduleAutoSync(delay: 20)
     }
 
     func noteBookDeleted(id: UUID) {
         upsertTombstone(&state.bookTombstones, id: id)
         state.syncedContentHashes[id.uuidString] = nil
+        state.libraryChangePending = true
         persistState()
-        scheduleAutoSync()
+        scheduleAutoSync(delay: 20)
     }
 
     func noteBookmarkDeleted(id: UUID) {
         upsertTombstone(&state.bookmarkTombstones, id: id)
         persistState()
-        scheduleAutoSync()
+        scheduleAutoSync(delay: 60)
     }
 
-    // MARK: 自动同步触发（启动 / 退后台 / 变更防抖 30 秒）
+    // MARK: 自动同步触发（启动 / 退后台 / 变更防抖）
 
-    func autoSyncIfEnabled() {
+    enum AutoSyncTrigger {
+        /// 冷启动：做一次轻量条件检查，拉其他设备的足迹变化
+        case launch
+        /// 退后台：本机无未同步变更就直接跳过，不发请求
+        case background
+        /// 变更防抖到期：同退后台，无变更跳过
+        case change
+    }
+
+    func autoSyncIfEnabled(trigger: AutoSyncTrigger = .launch) {
         guard autoSyncEnabled, isConfigured, store != nil else { return }
-        Task { _ = try? await runSync(manual: false) }
+        // 失败退避期内不重试（手动同步不受限）
+        if let allowedAt = nextAutoSyncAllowedAt, Date() < allowedAt {
+            scheduleAutoSync(delay: max(5, allowedAt.timeIntervalSinceNow))
+            return
+        }
+        Task { _ = try? await runSync(manual: false, trigger: trigger) }
     }
 
-    private func scheduleAutoSync() {
+    private func scheduleAutoSync(delay: TimeInterval) {
         guard autoSyncEnabled, isConfigured else { return }
+        let now = Date()
+        if debounceTask == nil { debouncePendingSince = now }
+        // 尾随防抖：每次变化都往后推，持续阅读时不频繁同步；
+        // 但最长等 5 倍防抖时长，避免一直读一直不推
+        let cap = (debouncePendingSince ?? now).addingTimeInterval(delay * 5)
+        var fireAt = min(now.addingTimeInterval(delay), cap)
+        if let allowedAt = nextAutoSyncAllowedAt, allowedAt > fireAt {
+            fireAt = allowedAt
+        }
+        if let existing = debounceFireAt, existing == fireAt, debounceTask != nil {
+            return
+        }
         debounceTask?.cancel()
+        debounceFireAt = fireAt
+        let sleepSeconds = max(0, fireAt.timeIntervalSinceNow)
         debounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.autoSyncIfEnabled()
+            self?.debounceTask = nil
+            self?.debounceFireAt = nil
+            self?.debouncePendingSince = nil
+            self?.autoSyncIfEnabled(trigger: .change)
         }
     }
 
@@ -470,20 +632,28 @@ final class WebDAVSyncManager: ObservableObject {
 
     // MARK: 同步
 
-    /// 手动同步：失败抛错由界面明确提示。
+    /// 手动「立即同步」：做完整检查（足迹 + 旧清单探活，
+    /// 书集有变化时全量），失败抛错由界面明确提示。
     func syncNow() async throws -> String {
         debounceTask?.cancel()
-        return try await runSync(manual: true)
+        debounceTask = nil
+        debounceFireAt = nil
+        debouncePendingSince = nil
+        return try await runSync(manual: true, trigger: .launch)
     }
 
     /// 强制覆盖（界面已二次确认）：失败抛错由界面明确提示。
     func forceOverwrite(direction: ForceOverwriteDirection) async throws -> String {
         debounceTask?.cancel()
+        debounceTask = nil
+        debounceFireAt = nil
+        debouncePendingSince = nil
         return try await runSync(manual: true, overwrite: direction)
     }
 
     private func runSync(manual: Bool,
-                         overwrite: ForceOverwriteDirection? = nil) async throws -> String {
+                         overwrite: ForceOverwriteDirection? = nil,
+                         trigger: AutoSyncTrigger = .change) async throws -> String {
         if isSyncing || isTesting {
             if manual { throw WebDAVSyncError.alreadySyncing }
             syncAgainRequested = true
@@ -492,21 +662,31 @@ final class WebDAVSyncManager: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
         do {
+            let summary: String
             if let overwrite {
                 // 覆盖期间的自动同步请求直接丢弃：覆盖后基线已对齐，
                 // 不再补跑合并，免得把刚覆盖掉的旧数据带回来
                 syncAgainRequested = false
-                return try await performForceOverwrite(direction: overwrite)
+                summary = try await performForceOverwrite(direction: overwrite)
+            } else {
+                summary = try await performSmartSync(manual: manual, trigger: trigger)
+                // 同步期间又有变更：再跑一轮把最新状态推上去
+                if syncAgainRequested {
+                    syncAgainRequested = false
+                    _ = try await performSmartSync(manual: manual, trigger: .change)
+                }
             }
-            var summary = try await performSync()
-            // 同步期间又有变更：再跑一轮把最新状态推上去
-            if syncAgainRequested {
-                syncAgainRequested = false
-                summary = try await performSync()
-            }
+            consecutiveAutoFailures = 0
+            nextAutoSyncAllowedAt = nil
             return summary
         } catch {
             syncAgainRequested = false
+            if !manual {
+                // 自动同步失败指数退避：2/4/8…分钟，上限 60 分钟，不频繁重试耗电
+                consecutiveAutoFailures += 1
+                let backoffMinutes = min(60.0, pow(2.0, Double(consecutiveAutoFailures)))
+                nextAutoSyncAllowedAt = Date().addingTimeInterval(backoffMinutes * 60)
+            }
             // 自动同步失败静默：只记状态，不弹窗
             lastStatus = "\(overwrite == nil ? "同步" : "覆盖")失败：\(error.localizedDescription)"
             lastSyncSucceeded = false
@@ -515,6 +695,40 @@ final class WebDAVSyncManager: ObservableObject {
             persistState()
             throw error
         }
+    }
+
+    /// 智能分档：书集没变只同步足迹；书集变了走全量。
+    /// 退后台/防抖触发且本机指纹与上次同步一致时直接跳过，不发任何请求；
+    /// 启动/手动触发做轻量条件检查，拉其他设备的变化。
+    private func performSmartSync(manual: Bool, trigger: AutoSyncTrigger) async throws -> String {
+        guard let store else { throw WebDAVSyncError.notConfigured }
+        let libraryFingerprint = currentLibraryFingerprint(store: store)
+        let footprintFingerprint = currentFootprintFingerprint(store: store)
+        let libraryDirty = state.libraryChangePending
+            || state.syncedLibraryFingerprint != libraryFingerprint
+        let footprintDirty = state.syncedFootprintFingerprint != footprintFingerprint
+
+        if !manual, trigger != .launch, !libraryDirty, !footprintDirty {
+            return recordSkippedSync()
+        }
+        if libraryDirty {
+            return try await performSync()
+        }
+        // 书集没变：只同步足迹（内部发现云端书集变了会升级全量）
+        return try await performFootprintSync(
+            store: store,
+            checkLegacyManifest: manual || trigger == .launch)
+    }
+
+    /// 无变更跳过：只更新状态文案，不动上次同步时间、不发请求。
+    private func recordSkippedSync() -> String {
+        let summary = "已是最新，无需同步"
+        lastStatus = summary
+        lastSyncSucceeded = true
+        state.lastStatus = summary
+        state.lastSyncSucceeded = true
+        persistState()
+        return summary
     }
 
     private func performSync() async throws -> String {
@@ -537,13 +751,13 @@ final class WebDAVSyncManager: ObservableObject {
             }
         }
 
-        // 1. 确保远程目录存在（已存在返回 405，属正常）
-        try await ensureCollection(client: client, url: rootURL)
-        try await ensureCollection(client: client, url: booksURL)
+        // 1. 确保远程目录存在（确认过后走缓存，不再每次 MKCOL）
+        try await ensureRemoteCollections(client: client, rootURL: rootURL, includeBooks: true)
 
         // 2. 拉远程清单（404 = 首次同步）
         var remote = SyncManifest()
-        let (manifestData, manifestStatus) = try await client.request(method: "GET", url: manifestURL)
+        let (manifestData, manifestStatus, manifestHeaders) =
+            try await client.requestWithHeaders(method: "GET", url: manifestURL)
         if manifestStatus == 200 {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
@@ -551,8 +765,18 @@ final class WebDAVSyncManager: ObservableObject {
                 throw WebDAVSyncError.invalidRemoteData("sync.json 解析失败")
             }
             remote = decoded
+            state.manifestETag = manifestHeaders["etag"]
+            state.manifestLastModified = manifestHeaders["last-modified"]
+            state.manifestUpdatedAt = decoded.updatedAt
         } else if manifestStatus != 404 {
             throw WebDAVSyncError.http(status: manifestStatus, action: "下载同步清单")
+        }
+
+        // 2b. 云端足迹可能比清单新（其他设备只同步了足迹），并入清单再合并，
+        //     免得全量同步把较新的进度/书签/设置覆盖掉
+        let footprintURL = rootURL.appendingPathComponent("footprint.json")
+        if let (remoteFootprint, _) = await fetchFootprint(client: client, url: footprintURL) {
+            mergeFootprint(remoteFootprint, into: &remote)
         }
 
         // 3. 合并 tombstone
@@ -649,7 +873,8 @@ final class WebDAVSyncManager: ObservableObject {
             }
 
             if needsDownload, let entry {
-                let (data, status) = try await client.request(method: "GET", url: fileURL)
+                let (data, status, _) = try await client.requestWithHeaders(
+                    method: "GET", url: fileURL, timeout: 180)
                 guard status == 200 else {
                     throw WebDAVSyncError.http(status: status, action: "下载《\(book.title)》")
                 }
@@ -678,9 +903,9 @@ final class WebDAVSyncManager: ObservableObject {
                 guard let uploadData = data else {
                     throw WebDAVSyncError.invalidRemoteData("《\(book.title)》本地章节数据读取失败")
                 }
-                let (_, status) = try await client.request(
+                let (_, status, _) = try await client.requestWithHeaders(
                     method: "PUT", url: fileURL, body: uploadData,
-                    headers: ["Content-Type": "application/json"]
+                    headers: ["Content-Type": "application/json"], timeout: 180
                 )
                 guard [200, 201, 204].contains(status) else {
                     throw WebDAVSyncError.http(status: status, action: "上传《\(book.title)》")
@@ -792,20 +1017,35 @@ final class WebDAVSyncManager: ObservableObject {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let manifestBody = try encoder.encode(manifest)
-        let (_, putStatus) = try await client.request(
+        let (_, putStatus, putHeaders) = try await client.requestWithHeaders(
             method: "PUT", url: manifestURL, body: manifestBody,
             headers: ["Content-Type": "application/json"]
         )
         guard [200, 201, 204].contains(putStatus) else {
             throw WebDAVSyncError.http(status: putStatus, action: "上传同步清单")
         }
+        state.manifestETag = putHeaders["etag"]
+        state.manifestLastModified = putHeaders["last-modified"]
+        state.manifestUpdatedAt = now
 
-        // 12. 记录状态
+        // 12. 同步更新足迹文件与指纹基线：之后书集没变就只走轻量足迹同步
         state.bookTombstones = manifest.bookTombstones
         state.bookmarkTombstones = manifest.bookmarkTombstones
+        let syncedLibraryFingerprint = Self.libraryFingerprint(entries: finalEntries)
+        var footprint = currentFootprint(store: store,
+                                         libraryFingerprint: syncedLibraryFingerprint)
+        footprint.updatedAt = now
+        let footprintHeaders = try await uploadFootprint(footprint, client: client, url: footprintURL)
+        state.footprintETag = footprintHeaders["etag"]
+        state.footprintLastModified = footprintHeaders["last-modified"]
+        state.syncedLibraryFingerprint = syncedLibraryFingerprint
+        state.syncedFootprintFingerprint = Self.footprintFingerprint(footprint)
+        state.libraryChangePending = false
+
+        // 13. 记录状态
         lastSyncAt = now
         lastSyncSucceeded = true
-        var summary = "同步成功：共 \(finalBooks.count) 本书"
+        var summary = "全量同步成功：共 \(finalBooks.count) 本书"
         if uploadedCount > 0 { summary += "，上传 \(uploadedCount) 本" }
         if downloadedCount > 0 { summary += "，下载 \(downloadedCount) 本" }
         if !deletedBookIDs.isEmpty { summary += "，删除 \(deletedBookIDs.count) 本" }
@@ -815,6 +1055,470 @@ final class WebDAVSyncManager: ObservableObject {
         state.lastSyncSucceeded = true
         persistState()
         return summary
+    }
+
+    // MARK: 足迹同步（书集无增减时的轻量路径）
+
+    /// 只同步 footprint.json：进度/书签/设置。云端书集指纹与本机不一致
+    /// （其他设备增删了书）或旧清单显示书集变化时，升级全量同步。
+    /// checkLegacyManifest 为 true 时（启动/手动）额外条件请求探活 sync.json，
+    /// 兼容只写全量清单的旧版设备，不丢其进度。
+    private func performFootprintSync(store: LibraryStore,
+                                      checkLegacyManifest: Bool) async throws -> String {
+        let syncStartedAt = Date()
+        let client = try makeClient()
+        let rootURL = remoteRootURL(client: client)
+        let footprintURL = rootURL.appendingPathComponent("footprint.json")
+        let manifestURL = rootURL.appendingPathComponent("sync.json")
+
+        var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "WebDAVFootprintSync") {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+
+        try await ensureRemoteCollections(client: client, rootURL: rootURL, includeBooks: false)
+
+        let localLibraryFingerprint = currentLibraryFingerprint(store: store)
+        let localFootprint = currentFootprint(store: store,
+                                              libraryFingerprint: localLibraryFingerprint)
+        let localFootprintFingerprint = Self.footprintFingerprint(localFootprint)
+
+        // 1. 条件请求拉足迹：304 = 云端足迹自上次同步后没变，跳过下载
+        var remoteFootprint: SyncFootprint? = nil
+        var footprintUnchanged = false
+        var newFootprintETag = state.footprintETag
+        var newFootprintLastModified = state.footprintLastModified
+        let (footprintData, footprintStatus, footprintHeaders) = try await client.requestWithHeaders(
+            method: "GET", url: footprintURL,
+            headers: Self.conditionalHeaders(etag: state.footprintETag,
+                                             lastModified: state.footprintLastModified))
+        switch footprintStatus {
+        case 200:
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            guard let decoded = try? decoder.decode(SyncFootprint.self, from: footprintData) else {
+                throw WebDAVSyncError.invalidRemoteData("footprint.json 解析失败")
+            }
+            remoteFootprint = decoded
+            newFootprintETag = footprintHeaders["etag"]
+            newFootprintLastModified = footprintHeaders["last-modified"]
+        case 304:
+            footprintUnchanged = true
+        case 404:
+            newFootprintETag = nil
+            newFootprintLastModified = nil
+        default:
+            throw WebDAVSyncError.http(status: footprintStatus, action: "下载阅读足迹")
+        }
+
+        // 2. 旧清单探活：旧版设备只写 sync.json，其进度/书签/设置也要合并进来
+        var legacyManifest: SyncManifest? = nil
+        var newManifestETag = state.manifestETag
+        var newManifestLastModified = state.manifestLastModified
+        var newManifestUpdatedAt = state.manifestUpdatedAt
+        if checkLegacyManifest {
+            let (manifestData, manifestStatus, manifestHeaders) = try await client.requestWithHeaders(
+                method: "GET", url: manifestURL,
+                headers: Self.conditionalHeaders(etag: state.manifestETag,
+                                                 lastModified: state.manifestLastModified))
+            switch manifestStatus {
+            case 200:
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                guard let decoded = try? decoder.decode(SyncManifest.self, from: manifestData) else {
+                    throw WebDAVSyncError.invalidRemoteData("sync.json 解析失败")
+                }
+                newManifestETag = manifestHeaders["etag"]
+                newManifestLastModified = manifestHeaders["last-modified"]
+                if decoded.updatedAt != state.manifestUpdatedAt {
+                    legacyManifest = decoded
+                }
+                newManifestUpdatedAt = decoded.updatedAt
+            case 304:
+                break
+            case 404:
+                newManifestETag = nil
+                newManifestLastModified = nil
+                newManifestUpdatedAt = nil
+            default:
+                throw WebDAVSyncError.http(status: manifestStatus, action: "下载同步清单")
+            }
+        }
+
+        // 云端清单不存在但本机有书：云端同步数据被清过，全量重建
+        if checkLegacyManifest, newManifestUpdatedAt == nil, !store.books.isEmpty {
+            return try await performSync()
+        }
+
+        // 3. 书集变化判定：任一边书集与本机不一致就升级全量。
+        //    例外：足迹指纹对不上但旧清单书集与本机一致时，
+        //    说明足迹是旧的（旧版设备全量同步后没更新足迹），只合并进度不升级。
+        let legacyLibraryFingerprint = legacyManifest.map { Self.libraryFingerprint(entries: $0.books) }
+        if let legacyLibraryFingerprint, legacyLibraryFingerprint != localLibraryFingerprint {
+            return try await performSync()
+        }
+        if let remoteFootprint,
+           remoteFootprint.libraryFingerprint != localLibraryFingerprint,
+           legacyLibraryFingerprint != localLibraryFingerprint {
+            return try await performSync()
+        }
+
+        // 4. 合并云端足迹与旧清单足迹，得到云端有效足迹
+        var effectiveRemote = remoteFootprint
+        if let legacyManifest {
+            let legacyFootprint = Self.footprint(from: legacyManifest,
+                                                 libraryFingerprint: localLibraryFingerprint)
+            effectiveRemote = effectiveRemote.map { mergeFootprints($0, legacyFootprint) }
+                ?? legacyFootprint
+        }
+
+        let now = Date()
+
+        // 云端还没有足迹（首次/旧版迁移）：上传本机足迹生成 footprint.json。
+        // effectiveRemote 非空时走下面的合并上传，同样会把足迹文件补上。
+        guard let effectiveRemote else {
+            if footprintUnchanged {
+                // 304 却没有云端足迹内容不该发生；保守走全量对齐
+                return try await performSync()
+            }
+            var footprint = localFootprint
+            footprint.updatedAt = now
+            let headers = try await uploadFootprint(footprint, client: client, url: footprintURL)
+            state.footprintETag = headers["etag"]
+            state.footprintLastModified = headers["last-modified"]
+            state.manifestETag = newManifestETag
+            state.manifestLastModified = newManifestLastModified
+            state.manifestUpdatedAt = newManifestUpdatedAt
+            state.syncedFootprintFingerprint = localFootprintFingerprint
+            let summary = "足迹已同步：进度/书签/设置已更新"
+            recordSyncSuccess(summary: summary, at: now)
+            return summary
+        }
+
+        // 云端足迹没变（304）且旧清单也无新内容：本机没变就跳过，
+        // 本机变了就只上传本机足迹（云端内容上次已合并进本机，不会丢）
+        if footprintUnchanged, legacyManifest == nil {
+            if localFootprintFingerprint == state.syncedFootprintFingerprint {
+                state.manifestETag = newManifestETag
+                state.manifestLastModified = newManifestLastModified
+                state.manifestUpdatedAt = newManifestUpdatedAt
+                persistState()
+                return recordSkippedSync()
+            }
+            var footprint = localFootprint
+            footprint.updatedAt = now
+            let headers = try await uploadFootprint(footprint, client: client, url: footprintURL)
+            state.footprintETag = headers["etag"]
+            state.footprintLastModified = headers["last-modified"]
+            state.manifestETag = newManifestETag
+            state.manifestLastModified = newManifestLastModified
+            state.manifestUpdatedAt = newManifestUpdatedAt
+            state.syncedFootprintFingerprint = localFootprintFingerprint
+            let summary = "足迹已同步：进度/书签/设置已更新"
+            recordSyncSuccess(summary: summary, at: now)
+            return summary
+        }
+
+        // 5. 合并本机与云端足迹（进度/书签/设置按时间戳后写胜出）
+        var merged = mergeFootprints(localFootprint, effectiveRemote)
+        let localIDsForMerge = Set(store.books.map(\.id))
+        merged.books = merged.books.filter { localIDsForMerge.contains($0.bookID) }
+        merged.bookmarks = merged.bookmarks.filter { localIDsForMerge.contains($0.bookID) }
+        merged.bookmarkTombstones = pruneTombstones(merged.bookmarkTombstones)
+        merged.libraryFingerprint = localLibraryFingerprint
+        merged.updatedAt = now
+        let mergedFingerprint = Self.footprintFingerprint(merged)
+        let pulledChanges = mergedFingerprint != localFootprintFingerprint
+        let needsUpload = remoteFootprint == nil
+            || mergedFingerprint != Self.footprintFingerprint(effectiveRemote)
+
+        // 6. 应用合并结果：只动进度/书签/设置，书架与章节文件不动。
+        //    同步期间本机新进度/新书签保留，不被合并快照覆盖。
+        let progressByID = Dictionary(merged.books.map { ($0.bookID, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        var updatedBooks = store.books
+        for index in updatedBooks.indices {
+            guard let progress = progressByID[updatedBooks[index].id] else { continue }
+            let currentReadAt = updatedBooks[index].lastReadAt ?? .distantPast
+            let mergedReadAt = progress.lastReadAt ?? .distantPast
+            guard mergedReadAt >= currentReadAt else { continue }
+            updatedBooks[index].lastReadChapterIndex = progress.chapterIndex
+            updatedBooks[index].lastReadPageIndex = progress.pageIndex
+            updatedBooks[index].lastReadAt = progress.lastReadAt
+        }
+        let localBookIDs = Set(store.books.map(\.id))
+        var bookmarksToApply = merged.bookmarks.filter { localBookIDs.contains($0.bookID) }
+        let knownBookmarkIDs = Set(bookmarksToApply.map(\.id))
+        bookmarksToApply += store.bookmarks.filter {
+            !knownBookmarkIDs.contains($0.id) && $0.createdAt > syncStartedAt
+                && localBookIDs.contains($0.bookID)
+        }
+        var settingsToApply: ReaderSettings? = nil
+        if let mergedSettings = merged.settings,
+           (merged.settingsUpdatedAt ?? .distantPast) > (state.settingsUpdatedAt ?? .distantPast) {
+            settingsToApply = mergedSettings
+        }
+        store.applySyncedState(
+            books: updatedBooks,
+            bookmarks: bookmarksToApply,
+            settings: settingsToApply,
+            invalidatedChapterBookIDs: []
+        )
+        if settingsToApply != nil {
+            state.settingsUpdatedAt = merged.settingsUpdatedAt
+        }
+        state.bookmarkTombstones = pruneTombstones(merged.bookmarkTombstones)
+
+        // 7. 合并结果与云端不同才上传；基线指纹以应用后的本机足迹为准
+        if needsUpload {
+            let headers = try await uploadFootprint(merged, client: client, url: footprintURL)
+            state.footprintETag = headers["etag"]
+            state.footprintLastModified = headers["last-modified"]
+        } else {
+            state.footprintETag = newFootprintETag
+            state.footprintLastModified = newFootprintLastModified
+        }
+        state.manifestETag = newManifestETag
+        state.manifestLastModified = newManifestLastModified
+        state.manifestUpdatedAt = newManifestUpdatedAt
+        state.syncedFootprintFingerprint = currentFootprintFingerprint(store: store)
+
+        if !pulledChanges, !needsUpload {
+            persistState()
+            return recordSkippedSync()
+        }
+        let summary = "足迹已同步：进度/书签/设置已更新"
+        recordSyncSuccess(summary: summary, at: now)
+        return summary
+    }
+
+    /// 上传足迹文件；目录缓存失效（404/409）时清缓存建目录重试一次。
+    private func uploadFootprint(_ footprint: SyncFootprint,
+                                 client: WebDAVClient, url: URL) async throws -> [String: String] {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let body = try encoder.encode(footprint)
+        let (_, status, headers) = try await client.requestWithHeaders(
+            method: "PUT", url: url, body: body,
+            headers: ["Content-Type": "application/json"])
+        if [200, 201, 204].contains(status) { return headers }
+        if status == 404 || status == 409 {
+            state.confirmedDirectoryKey = nil
+            let rootURL = url.deletingLastPathComponent()
+            try await ensureRemoteCollections(client: client, rootURL: rootURL, includeBooks: false)
+            let (_, retryStatus, retryHeaders) = try await client.requestWithHeaders(
+                method: "PUT", url: url, body: body,
+                headers: ["Content-Type": "application/json"])
+            guard [200, 201, 204].contains(retryStatus) else {
+                throw WebDAVSyncError.http(status: retryStatus, action: "上传阅读足迹")
+            }
+            return retryHeaders
+        }
+        throw WebDAVSyncError.http(status: status, action: "上传阅读足迹")
+    }
+
+    /// 拉云端足迹（全量同步/强制覆盖合并用）：404 返回 nil，损坏也返回 nil
+    /// 不阻断全量（清单才是书集权威，足迹只是进度补充）。
+    private func fetchFootprint(client: WebDAVClient, url: URL) async -> (SyncFootprint, [String: String])? {
+        guard let (data, status, headers) = try? await client.requestWithHeaders(
+            method: "GET", url: url), status == 200 else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let footprint = try? decoder.decode(SyncFootprint.self, from: data) else { return nil }
+        return (footprint, headers)
+    }
+
+    /// 把足迹里的进度/书签/设置并入全量清单（足迹可能比清单新：
+    /// 其他设备书集没变时只写了足迹）。按各自时间戳后写胜出。
+    private func mergeFootprint(_ footprint: SyncFootprint, into manifest: inout SyncManifest) {
+        let progressByID = Dictionary(footprint.books.map { ($0.bookID, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        for index in manifest.books.indices {
+            guard let progress = progressByID[manifest.books[index].book.id] else { continue }
+            let entryReadAt = manifest.books[index].book.lastReadAt ?? .distantPast
+            let footprintReadAt = progress.lastReadAt ?? .distantPast
+            guard footprintReadAt > entryReadAt else { continue }
+            manifest.books[index].book.lastReadChapterIndex = progress.chapterIndex
+            manifest.books[index].book.lastReadPageIndex = progress.pageIndex
+            manifest.books[index].book.lastReadAt = progress.lastReadAt
+            manifest.books[index].updatedAt = max(manifest.books[index].updatedAt, footprintReadAt)
+        }
+        var bookmarks = Dictionary(manifest.bookmarks.map { ($0.id, $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        for bookmark in footprint.bookmarks where bookmarks[bookmark.id] == nil {
+            bookmarks[bookmark.id] = bookmark
+        }
+        manifest.bookmarks = Array(bookmarks.values)
+        manifest.bookmarkTombstones = mergeTombstones(manifest.bookmarkTombstones,
+                                                      footprint.bookmarkTombstones)
+        if let settings = footprint.settings,
+           (footprint.settingsUpdatedAt ?? .distantPast)
+               > (manifest.settingsUpdatedAt ?? .distantPast) {
+            manifest.settings = settings
+            manifest.settingsUpdatedAt = footprint.settingsUpdatedAt
+        }
+    }
+
+    /// 两份足迹合并：进度按 lastReadAt、书签并集+tombstone、设置按时间戳，
+    /// 均后写胜出；平局保留第一份（本机）避免无谓翻转。
+    private func mergeFootprints(_ first: SyncFootprint,
+                                 _ second: SyncFootprint) -> SyncFootprint {
+        var progressByID = Dictionary(first.books.map { ($0.bookID, $0) },
+                                      uniquingKeysWith: { a, _ in a })
+        for progress in second.books {
+            if let existing = progressByID[progress.bookID],
+               (existing.lastReadAt ?? .distantPast) >= (progress.lastReadAt ?? .distantPast) {
+                continue
+            }
+            progressByID[progress.bookID] = progress
+        }
+        var bookmarks = Dictionary(first.bookmarks.map { ($0.id, $0) },
+                                   uniquingKeysWith: { a, _ in a })
+        for bookmark in second.bookmarks where bookmarks[bookmark.id] == nil {
+            bookmarks[bookmark.id] = bookmark
+        }
+        var tombstones = mergeTombstones(first.bookmarkTombstones, second.bookmarkTombstones)
+        tombstones = tombstones.filter { tombstone in
+            guard let bookmark = bookmarks[tombstone.id] else { return true }
+            if tombstone.deletedAt > bookmark.createdAt {
+                bookmarks[tombstone.id] = nil
+                return true
+            }
+            return false
+        }
+        var merged = SyncFootprint()
+        merged.updatedAt = max(first.updatedAt, second.updatedAt)
+        merged.libraryFingerprint = first.libraryFingerprint
+        merged.books = progressByID.values.sorted { $0.bookID.uuidString < $1.bookID.uuidString }
+        merged.bookmarks = bookmarks.values.sorted { $0.createdAt < $1.createdAt }
+        merged.bookmarkTombstones = tombstones
+        if (second.settingsUpdatedAt ?? .distantPast) > (first.settingsUpdatedAt ?? .distantPast),
+           let settings = second.settings {
+            merged.settings = settings
+            merged.settingsUpdatedAt = second.settingsUpdatedAt
+        } else {
+            merged.settings = first.settings
+            merged.settingsUpdatedAt = first.settingsUpdatedAt
+        }
+        return merged
+    }
+
+    // MARK: 指纹与足迹构建
+
+    /// 书集指纹：书 id 集合 + 每本章节哈希。任一变化都需全量同步。
+    private func currentLibraryFingerprint(store: LibraryStore) -> String {
+        let lines = store.books
+            .map { "\($0.id.uuidString):\(state.syncedContentHashes[$0.id.uuidString] ?? "")" }
+            .sorted()
+        return Self.sha256Hex(Data(lines.joined(separator: "\n").utf8))
+    }
+
+    private static func libraryFingerprint(entries: [SyncBookEntry]) -> String {
+        let lines = entries
+            .map { "\($0.book.id.uuidString):\($0.contentHash)" }
+            .sorted()
+        return sha256Hex(Data(lines.joined(separator: "\n").utf8))
+    }
+
+    private func currentFootprint(store: LibraryStore,
+                                  libraryFingerprint: String) -> SyncFootprint {
+        var footprint = SyncFootprint()
+        footprint.libraryFingerprint = libraryFingerprint
+        footprint.books = store.books
+            .map {
+                SyncFootprint.BookProgress(
+                    bookID: $0.id,
+                    chapterIndex: $0.lastReadChapterIndex,
+                    pageIndex: $0.lastReadPageIndex,
+                    lastReadAt: $0.lastReadAt)
+            }
+            .sorted { $0.bookID.uuidString < $1.bookID.uuidString }
+        footprint.bookmarks = store.bookmarks.sorted { $0.createdAt < $1.createdAt }
+        footprint.bookmarkTombstones = state.bookmarkTombstones
+        footprint.settings = store.settings
+        footprint.settingsUpdatedAt = state.settingsUpdatedAt
+        return footprint
+    }
+
+    private func currentFootprintFingerprint(store: LibraryStore) -> String {
+        Self.footprintFingerprint(currentFootprint(
+            store: store,
+            libraryFingerprint: currentLibraryFingerprint(store: store)))
+    }
+
+    /// 足迹内容指纹：updatedAt 不参与，其余内容规范编码后哈希。
+    private static func footprintFingerprint(_ footprint: SyncFootprint) -> String {
+        var copy = footprint
+        copy.updatedAt = Date(timeIntervalSince1970: 0)
+        copy.books.sort { $0.bookID.uuidString < $1.bookID.uuidString }
+        copy.bookmarks.sort { $0.id.uuidString < $1.id.uuidString }
+        copy.bookmarkTombstones.sort { $0.id.uuidString < $1.id.uuidString }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(copy) else { return "" }
+        return sha256Hex(data)
+    }
+
+    private static func footprint(from manifest: SyncManifest,
+                                  libraryFingerprint: String) -> SyncFootprint {
+        var footprint = SyncFootprint()
+        footprint.updatedAt = manifest.updatedAt
+        footprint.libraryFingerprint = libraryFingerprint
+        footprint.books = manifest.books
+            .map {
+                SyncFootprint.BookProgress(
+                    bookID: $0.book.id,
+                    chapterIndex: $0.book.lastReadChapterIndex,
+                    pageIndex: $0.book.lastReadPageIndex,
+                    lastReadAt: $0.book.lastReadAt)
+            }
+            .sorted { $0.bookID.uuidString < $1.bookID.uuidString }
+        footprint.bookmarks = manifest.bookmarks.sorted { $0.createdAt < $1.createdAt }
+        footprint.bookmarkTombstones = manifest.bookmarkTombstones
+        footprint.settings = manifest.settings
+        footprint.settingsUpdatedAt = manifest.settingsUpdatedAt
+        return footprint
+    }
+
+    private static func conditionalHeaders(etag: String?,
+                                           lastModified: String?) -> [String: String] {
+        var headers: [String: String] = [:]
+        if let etag, !etag.isEmpty { headers["If-None-Match"] = etag }
+        if let lastModified, !lastModified.isEmpty {
+            headers["If-Modified-Since"] = lastModified
+        }
+        return headers
+    }
+
+    /// 远程目录确认缓存：同一服务器+账号+目录确认过后不再 MKCOL 探活。
+    private func ensureRemoteCollections(client: WebDAVClient, rootURL: URL,
+                                         includeBooks: Bool) async throws {
+        let key = [serverURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                   username.trimmingCharacters(in: .whitespaces),
+                   remoteDirectory].joined(separator: "|")
+        let confirmed = state.confirmedDirectoryKey
+        if confirmed == key + "|books" { return }
+        if confirmed == key, !includeBooks { return }
+        if confirmed != key {
+            try await ensureCollection(client: client, url: rootURL)
+        }
+        if includeBooks {
+            try await ensureCollection(
+                client: client,
+                url: rootURL.appendingPathComponent("books", isDirectory: true))
+            state.confirmedDirectoryKey = key + "|books"
+        } else {
+            state.confirmedDirectoryKey = key
+        }
+        persistState()
     }
 
     // MARK: 强制覆盖（不合并，整份替换）
@@ -854,9 +1558,16 @@ final class WebDAVSyncManager: ObservableObject {
     /// 绝不清空本地。
     private func overwriteLocalWithCloud(store: LibraryStore, client: WebDAVClient,
                                          booksURL: URL, manifestURL: URL) async throws -> String {
-        guard let remote = try await fetchManifest(client: client, url: manifestURL),
-              !remote.books.isEmpty else {
+        guard let fetched = try await fetchManifest(client: client, url: manifestURL),
+              !fetched.manifest.books.isEmpty else {
             throw WebDAVSyncError.remoteEmpty
+        }
+        var remote = fetched.manifest
+        // 云端足迹可能比清单新（其他设备只同步了足迹），一并覆盖下来
+        let footprintURL = manifestURL.deletingLastPathComponent()
+            .appendingPathComponent("footprint.json")
+        if let (remoteFootprint, _) = await fetchFootprint(client: client, url: footprintURL) {
+            mergeFootprint(remoteFootprint, into: &remote)
         }
 
         // 清单内按 id 去重，保持云端书架顺序
@@ -868,7 +1579,8 @@ final class WebDAVSyncManager: ObservableObject {
         var downloaded: [(entry: SyncBookEntry, data: Data, hash: String)] = []
         for entry in entries {
             let fileURL = booksURL.appendingPathComponent("\(entry.book.id.uuidString).json")
-            let (data, status) = try await client.request(method: "GET", url: fileURL)
+            let (data, status, _) = try await client.requestWithHeaders(
+                method: "GET", url: fileURL, timeout: 180)
             guard status == 200 else {
                 throw WebDAVSyncError.http(status: status, action: "下载《\(entry.book.title)》")
             }
@@ -933,6 +1645,29 @@ final class WebDAVSyncManager: ObservableObject {
             invalidatedChapterBookIDs: remoteIDs.union(localOnlyBooks.map(\.id))
         )
 
+        // 指纹基线对齐覆盖结果，并把足迹文件更新为覆盖后的状态，
+        // 之后书集没变只走轻量足迹同步，旧数据不会被带回来。
+        // 足迹上传失败不推翻已完成的覆盖：清基线，下次自动全量对齐。
+        state.manifestETag = fetched.headers["etag"]
+        state.manifestLastModified = fetched.headers["last-modified"]
+        state.manifestUpdatedAt = remote.updatedAt
+        let syncedLibraryFingerprint = Self.libraryFingerprint(entries: entries)
+        state.syncedLibraryFingerprint = syncedLibraryFingerprint
+        state.libraryChangePending = false
+        var footprint = currentFootprint(store: store,
+                                         libraryFingerprint: syncedLibraryFingerprint)
+        footprint.updatedAt = now
+        if let headers = try? await uploadFootprint(footprint, client: client, url: footprintURL) {
+            state.footprintETag = headers["etag"]
+            state.footprintLastModified = headers["last-modified"]
+            state.syncedFootprintFingerprint = Self.footprintFingerprint(footprint)
+        } else {
+            state.syncedLibraryFingerprint = nil
+            state.syncedFootprintFingerprint = nil
+            state.footprintETag = nil
+            state.footprintLastModified = nil
+        }
+
         var summary = "已用云端覆盖本地：共 \(entries.count) 本书"
         if !localOnlyBooks.isEmpty {
             summary += "，删除本地独有 \(localOnlyBooks.count) 本"
@@ -948,11 +1683,15 @@ final class WebDAVSyncManager: ObservableObject {
     private func overwriteCloudWithLocal(store: LibraryStore, client: WebDAVClient,
                                          rootURL: URL, booksURL: URL,
                                          manifestURL: URL) async throws -> String {
-        try await ensureCollection(client: client, url: rootURL)
-        try await ensureCollection(client: client, url: booksURL)
+        try await ensureRemoteCollections(client: client, rootURL: rootURL, includeBooks: true)
 
         // 云端现状（清单读不到也继续：靠文件列表清理孤儿）
-        let existing = try? await fetchManifest(client: client, url: manifestURL)
+        var existing: SyncManifest? = nil
+        do {
+            existing = try await fetchManifest(client: client, url: manifestURL)?.manifest
+        } catch {
+            existing = nil
+        }
         let existingEntries = existing?.books ?? []
         let existingIDs = Set(existingEntries.map { $0.book.id })
         let remoteFileIDs = (try? await listRemoteBookFileIDs(client: client, booksURL: booksURL))
@@ -977,9 +1716,9 @@ final class WebDAVSyncManager: ObservableObject {
                 throw WebDAVSyncError.invalidRemoteData("《\(book.title)》本地章节数据读取失败，未做覆盖")
             }
             let fileURL = booksURL.appendingPathComponent("\(book.id.uuidString).json")
-            let (_, status) = try await client.request(
+            let (_, status, _) = try await client.requestWithHeaders(
                 method: "PUT", url: fileURL, body: uploadData,
-                headers: ["Content-Type": "application/json"]
+                headers: ["Content-Type": "application/json"], timeout: 180
             )
             guard [200, 201, 204].contains(status) else {
                 throw WebDAVSyncError.http(status: status, action: "上传《\(book.title)》")
@@ -1024,12 +1763,33 @@ final class WebDAVSyncManager: ObservableObject {
         manifest.bookmarks = store.bookmarks
         manifest.bookTombstones = pruneTombstones(bookTombstones)
         manifest.bookmarkTombstones = pruneTombstones(bookmarkTombstones)
-        try await uploadManifest(manifest, client: client, url: manifestURL)
+        let manifestHeaders = try await uploadManifest(manifest, client: client, url: manifestURL)
 
-        // 清单已是本地版，先落基线，再删云端独有的旧文件
+        // 清单已是本地版，先落基线（含足迹文件与指纹），再删云端独有的旧文件。
+        // 足迹上传失败不推翻已完成的覆盖：清基线，下次自动全量对齐。
         state.bookTombstones = manifest.bookTombstones
         state.bookmarkTombstones = manifest.bookmarkTombstones
         state.syncedContentHashes = hashes
+        state.manifestETag = manifestHeaders["etag"]
+        state.manifestLastModified = manifestHeaders["last-modified"]
+        state.manifestUpdatedAt = now
+        let syncedLibraryFingerprint = Self.libraryFingerprint(entries: entries)
+        state.syncedLibraryFingerprint = syncedLibraryFingerprint
+        state.libraryChangePending = false
+        var footprint = currentFootprint(store: store,
+                                         libraryFingerprint: syncedLibraryFingerprint)
+        footprint.updatedAt = now
+        let footprintURL = rootURL.appendingPathComponent("footprint.json")
+        if let headers = try? await uploadFootprint(footprint, client: client, url: footprintURL) {
+            state.footprintETag = headers["etag"]
+            state.footprintLastModified = headers["last-modified"]
+            state.syncedFootprintFingerprint = Self.footprintFingerprint(footprint)
+        } else {
+            state.syncedLibraryFingerprint = nil
+            state.syncedFootprintFingerprint = nil
+            state.footprintETag = nil
+            state.footprintLastModified = nil
+        }
         persistState()
 
         let orphanIDs = remoteFileIDs.subtracting(localIDs)
@@ -1056,8 +1816,10 @@ final class WebDAVSyncManager: ObservableObject {
     }
 
     /// 拉远程清单：404 返回 nil（云端还没有同步数据），其余错误抛错。
-    private func fetchManifest(client: WebDAVClient, url: URL) async throws -> SyncManifest? {
-        let (data, status) = try await client.request(method: "GET", url: url)
+    /// 附带响应头供条件请求校验值更新。
+    private func fetchManifest(client: WebDAVClient, url: URL)
+        async throws -> (manifest: SyncManifest, headers: [String: String])? {
+        let (data, status, headers) = try await client.requestWithHeaders(method: "GET", url: url)
         if status == 404 { return nil }
         guard status == 200 else {
             throw WebDAVSyncError.http(status: status, action: "下载同步清单")
@@ -1067,22 +1829,24 @@ final class WebDAVSyncManager: ObservableObject {
         guard let manifest = try? decoder.decode(SyncManifest.self, from: data) else {
             throw WebDAVSyncError.invalidRemoteData("sync.json 解析失败")
         }
-        return manifest
+        return (manifest, headers)
     }
 
+    @discardableResult
     private func uploadManifest(_ manifest: SyncManifest,
-                                client: WebDAVClient, url: URL) async throws {
+                                client: WebDAVClient, url: URL) async throws -> [String: String] {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let body = try encoder.encode(manifest)
-        let (_, status) = try await client.request(
+        let (_, status, headers) = try await client.requestWithHeaders(
             method: "PUT", url: url, body: body,
             headers: ["Content-Type": "application/json"]
         )
         guard [200, 201, 204].contains(status) else {
             throw WebDAVSyncError.http(status: status, action: "上传同步清单")
         }
+        return headers
     }
 
     /// 列云端 books/ 下的章节文件 id（PROPFIND Depth 1 解析 href）。

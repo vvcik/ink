@@ -33,9 +33,9 @@ struct ContentView: View {
             )
         }
         .onChange(of: scenePhase) { _, phase in
-            // 退到后台时同步一次，把最新进度推上去
+            // 退到后台时同步一次：无未同步变更则内部直接跳过，不发请求
             if phase == .background {
-                WebDAVSyncManager.shared.autoSyncIfEnabled()
+                WebDAVSyncManager.shared.autoSyncIfEnabled(trigger: .background)
             }
         }
     }
