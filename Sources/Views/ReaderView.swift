@@ -938,6 +938,10 @@ struct ReaderView: View {
                             .onAppear { extendScrollDown(from: scrollUpperIndex) }
                     }
                 }
+                // 必须有：没有 scrollTargetLayout，scrollPosition(id:)
+                // 的锚定不会随滚动更新，chapterIndex 停在进入时的章，
+                // 左上角章节名/目录高亮/进度全都不跟随跨章。
+                .scrollTargetLayout()
             }
             .scrollIndicators(.hidden)
             .scrollPosition(id: $scrollPositionID, anchor: .top)
