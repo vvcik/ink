@@ -111,6 +111,26 @@ final class LibraryStore: ObservableObject {
         return saved
     }
 
+    /// 自定义书名/作者：书名去空白后不能为空，作者可空。
+    /// 保存后落盘（books didSet），并标记书集变化走全量同步通道，
+    /// 另一台设备同步后更新书名/作者；章节内容与进度不动。
+    /// 返回是否保存成功（书不存在或书名为空为 false）。
+    @discardableResult
+    func updateBookMetadata(bookID: UUID, title: String, author: String) -> Bool {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty,
+              let index = books.firstIndex(where: { $0.id == bookID }) else { return false }
+        let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard books[index].title != trimmedTitle || books[index].author != trimmedAuthor else {
+            return true // 没改动，不触发同步
+        }
+        books[index].title = trimmedTitle
+        books[index].author = trimmedAuthor
+        books[index].metadataUpdatedAt = Date()
+        WebDAVSyncManager.shared.noteLibraryChanged()
+        return true
+    }
+
     func deleteBook(_ book: Book) {
         books.removeAll { $0.id == book.id }
         bookmarks.removeAll { $0.bookID == book.id }

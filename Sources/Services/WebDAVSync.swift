@@ -55,7 +55,7 @@ struct SyncBookEntry: Codable, Sendable {
     var fileSize: Int64
     /// 章节文件内容的 SHA-256（十六进制），判同/判变更用
     var contentHash: String
-    /// 元数据/进度最后更新时间（max(addedAt, lastReadAt)）
+    /// 元数据/进度最后更新时间（max(addedAt, lastReadAt, metadataUpdatedAt)）
     var updatedAt: Date
 
     init(book: Book, fileName: String, fileSize: Int64, contentHash: String, updatedAt: Date) {
@@ -806,7 +806,17 @@ final class WebDAVSyncManager: ObservableObject {
         for id in Set(localBooks.keys).union(remoteEntries.keys) where !deletedBookIDs.contains(id) {
             switch (localBooks[id], remoteEntries[id]) {
             case let (local?, entry?):
-                var book = Self.bookUpdatedAt(local) >= entry.updatedAt ? local : entry.book
+                var book = local
+                // 书名/作者按手动编辑时间后写胜出（从未编辑以加入时间为准），
+                // 与阅读进度分开比，避免另一台读过就把改好的书名冲掉
+                let localMetaAt = local.metadataUpdatedAt ?? local.addedAt
+                let remoteMetaAt = entry.book.metadataUpdatedAt ?? entry.book.addedAt
+                if remoteMetaAt > localMetaAt {
+                    book.title = entry.book.title
+                    book.author = entry.book.author
+                    book.coverColorIndex = entry.book.coverColorIndex
+                    book.metadataUpdatedAt = entry.book.metadataUpdatedAt
+                }
                 // 进度按 lastReadAt 后写胜出
                 let localRead = local.lastReadAt ?? .distantPast
                 let remoteRead = entry.book.lastReadAt ?? .distantPast
@@ -973,12 +983,19 @@ final class WebDAVSyncManager: ObservableObject {
         let currentLocalBooks = Dictionary(store.books.map { ($0.id, $0) },
                                            uniquingKeysWith: { first, _ in first })
         for index in finalBooks.indices {
-            guard let current = currentLocalBooks[finalBooks[index].id],
-                  (current.lastReadAt ?? .distantPast) > (finalBooks[index].lastReadAt ?? .distantPast)
-            else { continue }
-            finalBooks[index].lastReadChapterIndex = current.lastReadChapterIndex
-            finalBooks[index].lastReadPageIndex = current.lastReadPageIndex
-            finalBooks[index].lastReadAt = current.lastReadAt
+            guard let current = currentLocalBooks[finalBooks[index].id] else { continue }
+            if (current.lastReadAt ?? .distantPast) > (finalBooks[index].lastReadAt ?? .distantPast) {
+                finalBooks[index].lastReadChapterIndex = current.lastReadChapterIndex
+                finalBooks[index].lastReadPageIndex = current.lastReadPageIndex
+                finalBooks[index].lastReadAt = current.lastReadAt
+            }
+            // 同步期间本机改了书名/作者：保留最新编辑，下一轮全量推上去
+            if (current.metadataUpdatedAt ?? .distantPast)
+                > (finalBooks[index].metadataUpdatedAt ?? .distantPast) {
+                finalBooks[index].title = current.title
+                finalBooks[index].author = current.author
+                finalBooks[index].metadataUpdatedAt = current.metadataUpdatedAt
+            }
         }
         let addedDuringSync = store.books.filter {
             mergedBooks[$0.id] == nil && !deletedBookIDs.contains($0.id) && $0.addedAt > syncStartedAt
@@ -1413,18 +1430,27 @@ final class WebDAVSyncManager: ObservableObject {
     // MARK: 指纹与足迹构建
 
     /// 书集指纹：书 id 集合 + 每本章节哈希。任一变化都需全量同步。
+    /// 书集指纹：书 id + 章节哈希 + 书名/作者/元数据编辑时间。
+    /// 改书名/作者也会让指纹变化，另一台设备据此升级全量同步拉到新元数据，
+    /// 不会只走足迹把改名漏掉。
     private func currentLibraryFingerprint(store: LibraryStore) -> String {
         let lines = store.books
-            .map { "\($0.id.uuidString):\(state.syncedContentHashes[$0.id.uuidString] ?? "")" }
+            .map { Self.libraryFingerprintLine(book: $0,
+                                               contentHash: state.syncedContentHashes[$0.id.uuidString] ?? "") }
             .sorted()
         return Self.sha256Hex(Data(lines.joined(separator: "\n").utf8))
     }
 
     private static func libraryFingerprint(entries: [SyncBookEntry]) -> String {
         let lines = entries
-            .map { "\($0.book.id.uuidString):\($0.contentHash)" }
+            .map { libraryFingerprintLine(book: $0.book, contentHash: $0.contentHash) }
             .sorted()
         return sha256Hex(Data(lines.joined(separator: "\n").utf8))
+    }
+
+    private static func libraryFingerprintLine(book: Book, contentHash: String) -> String {
+        let metaAt = book.metadataUpdatedAt.map { String(Int($0.timeIntervalSince1970)) } ?? ""
+        return "\(book.id.uuidString):\(contentHash):\(book.title):\(book.author):\(metaAt)"
     }
 
     private func currentFootprint(store: LibraryStore,
@@ -1957,7 +1983,8 @@ final class WebDAVSyncManager: ObservableObject {
     }
 
     private static func bookUpdatedAt(_ book: Book) -> Date {
-        max(book.addedAt, book.lastReadAt ?? book.addedAt)
+        max(book.addedAt, book.lastReadAt ?? book.addedAt,
+            book.metadataUpdatedAt ?? book.addedAt)
     }
 
     private static func sha256Hex(_ data: Data) -> String {

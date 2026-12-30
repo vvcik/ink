@@ -16,6 +16,9 @@ struct Book: Identifiable, Codable, Sendable {
     var lastReadAt: Date? = nil
     /// 目录章节数，用于进度百分比
     var totalChapters: Int = 0
+    /// 书名/作者最后手动编辑时间（同步时元数据按它后写胜出；
+    /// 从未编辑为 nil，老存档无此字段也为 nil）
+    var metadataUpdatedAt: Date? = nil
 
     var progressFraction: Double {
         guard totalChapters > 0 else { return 0 }
@@ -43,11 +46,13 @@ extension Book {
         lastReadPageIndex = try container.decodeIfPresent(Int.self, forKey: .lastReadPageIndex) ?? 0
         lastReadAt = try container.decodeIfPresent(Date.self, forKey: .lastReadAt)
         totalChapters = try container.decodeIfPresent(Int.self, forKey: .totalChapters) ?? 0
+        metadataUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .metadataUpdatedAt)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, author, coverColorIndex, addedAt
         case lastReadChapterIndex, lastReadPageIndex, lastReadAt, totalChapters
+        case metadataUpdatedAt
     }
 }
 

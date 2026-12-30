@@ -10,6 +10,10 @@ struct BookshelfView: View {
     /// 点书直接进阅读器（全屏呈现，恢复上次章节/页码），不经详情页
     @State private var readingTarget: ReaderTarget? = nil
     @State private var alertMessage: String? = nil
+    /// 长按「编辑书名/作者」正在编辑的书与输入框内容
+    @State private var editingBook: Book? = nil
+    @State private var editTitle: String = ""
+    @State private var editAuthor: String = ""
     @State private var isImporting = false
     /// 导入批次号：看门狗与完成回调靠它对齐，避免旧批次误复位新批次
     @State private var importGeneration = 0
@@ -99,6 +103,18 @@ struct BookshelfView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
+        }
+        .alert("编辑书名/作者", isPresented: editingBinding) {
+            TextField("书名", text: $editTitle)
+            TextField("作者（可空）", text: $editAuthor)
+            Button("取消", role: .cancel) {
+                editingBook = nil
+            }
+            Button("保存") {
+                saveBookMetadata()
+            }
+        } message: {
+            Text("书名不能为空，作者可空。")
         }
         .overlay {
             if isImporting {
@@ -206,6 +222,11 @@ struct BookshelfView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
+                    Button {
+                        startEditing(book)
+                    } label: {
+                        Label("编辑书名/作者", systemImage: "pencil")
+                    }
                     Button(role: .destructive) {
                         store.deleteBook(book)
                     } label: {
@@ -248,6 +269,11 @@ struct BookshelfView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
+                    Button {
+                        startEditing(book)
+                    } label: {
+                        Label("编辑书名/作者", systemImage: "pencil")
+                    }
                     Button(role: .destructive) {
                         store.deleteBook(book)
                     } label: {
@@ -257,6 +283,33 @@ struct BookshelfView: View {
                 Divider()
             }
         }
+    }
+
+    private var editingBinding: Binding<Bool> {
+        Binding(
+            get: { editingBook != nil },
+            set: { if !$0 { editingBook = nil } }
+        )
+    }
+
+    private func startEditing(_ book: Book) {
+        editTitle = book.title
+        editAuthor = book.author
+        editingBook = book
+    }
+
+    private func saveBookMetadata() {
+        guard let book = editingBook else { return }
+        editingBook = nil
+        if editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 等编辑弹窗收起再提示，避免呈现冲突被吞
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                alertMessage = "书名不能为空，未保存"
+            }
+            return
+        }
+        store.updateBookMetadata(bookID: book.id, title: editTitle, author: editAuthor)
     }
 
     /// 点书直接阅读：恢复上次章节与页码。
